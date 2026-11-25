@@ -1417,30 +1417,74 @@ function peoplePicker(selected) {
   const me = state.me.id;
   people.sort((a, b) => (b.id === me) - (a.id === me) || a.full_name.localeCompare(b.full_name, "ar"));
   return `
-    <div class="pick-tools">
-      <div class="input-icon people-search">${icon("search", "sm")}<input class="input" type="search" placeholder="ابحث باسم الموظف" data-people-search></div>
-      <span class="pick-count" data-pick-count></span>
-    </div>
-    <div class="pick-grid">
-      ${people.map((p) => `
-        <label class="pick-p" data-name="${esc(p.full_name.toLowerCase())}">
-          <input type="checkbox" name="assignee" value="${p.id}" ${sel.has(p.id) ? "checked" : ""}>
-          ${avatar(p)}<span class="tp-name"><b>${esc(p.full_name)}${p.id === me ? " " + tx("(أنا)") : ""}</b><small>${esc(p.job_title || "")}</small></span>
-          <span class="pick-mark">${icon("check", "sm")}</span>
-        </label>`).join("")}
+    <div class="pdd" data-pdd>
+      <button type="button" class="pdd-trigger input" aria-haspopup="listbox" aria-expanded="false">
+        <span class="pdd-sel" data-pdd-sel></span>
+        <span class="pdd-caret"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+      </button>
+      <div class="pdd-menu" hidden>
+        <div class="pick-tools">
+          <div class="input-icon people-search">${icon("search", "sm")}<input class="input" type="search" placeholder="${tx("ابحث باسم الموظف")}" data-people-search autocomplete="off"></div>
+          <span class="pick-count" data-pick-count></span>
+        </div>
+        <div class="pick-grid pdd-list" role="listbox" aria-multiselectable="true">
+          ${people.map((p) => `
+            <label class="pick-p" data-name="${esc(p.full_name.toLowerCase())}">
+              <input type="checkbox" name="assignee" value="${p.id}" ${sel.has(p.id) ? "checked" : ""}>
+              ${avatar(p)}<span class="tp-name"><b>${esc(p.full_name)}${p.id === me ? " " + tx("(أنا)") : ""}</b><small>${esc(p.job_title || "")}</small></span>
+              <span class="pick-mark">${icon("check", "sm")}</span>
+            </label>`).join("")}
+          <p class="pdd-empty" hidden>${tx("مفيش موظف بالاسم ده")}</p>
+        </div>
+      </div>
     </div>`;
 }
 function wirePeopleSearch(root) {
   const s = $("[data-people-search]", root);
   if (!s) return;
-  s.oninput = () => {
+  const filter = () => {
     const q = s.value.trim().toLowerCase();
     $$(".pick-grid label, .people-pick label", root).forEach((l) => l.hidden = q && !l.dataset.name.includes(q));
+    const em = $(".pdd-empty", root);
+    if (em) em.hidden = !!$$(".pick-grid label", root).find((l) => !l.hidden) || !q;
   };
+  s.oninput = filter;
   const cnt = $("[data-pick-count]", root), grid = $(".pick-grid", root);
   if (!cnt || !grid) return;
   const count = () => { const n = $$(".pick-grid input:checked", root).length; cnt.textContent = n ? tx("اخترت {n}", { n }) : tx("مختارتش حد لسه"); cnt.classList.toggle("none", !n); };
   grid.addEventListener("change", count); count();
+  // dropdown: the trigger shows the picked people (photo + name), the menu holds the search and the list
+  const dd = $("[data-pdd]", root);
+  if (!dd) return;
+  const btn = $(".pdd-trigger", dd), menu = $(".pdd-menu", dd), selBox = $("[data-pdd-sel]", dd);
+  const byId = (id) => state.profiles.find((p) => p.id === id);
+  const paint = () => {
+    const ids = $$("input:checked", grid).map((i) => i.value);
+    selBox.innerHTML = ids.length
+      ? ids.map((id) => { const p = byId(id); return p ? `<span class="pdd-chip" data-id="${id}">${avatar(p, "sm")}<b>${esc(p.full_name)}</b><i role="button" tabindex="-1" aria-label="${tx("شيل")}" data-unpick="${id}">${icon("close", "sm")}</i></span>` : ""; }).join("")
+      : `<span class="pdd-ph">${tx("اختار الموظف المسؤول…")}</span>`;
+  };
+  const open = (v) => {
+    menu.hidden = !v; btn.setAttribute("aria-expanded", v); dd.classList.toggle("open", v);
+    if (!v) return;
+    // open upwards when there isn't room below on screen
+    dd.classList.remove("up");
+    const r = btn.getBoundingClientRect();
+    const inline = matchMedia("(max-width: 720px)").matches;
+    if (!inline && innerHeight - r.bottom < 340 && r.top > innerHeight - r.bottom) dd.classList.add("up");
+    if (inline) setTimeout(() => menu.scrollIntoView({ block: "nearest", behavior: "smooth" }), 30);
+    s.value = ""; filter();
+    if (matchMedia("(hover: hover)").matches) setTimeout(() => s.focus(), 0);
+  };
+  btn.onclick = (e) => {
+    const x = e.target.closest("[data-unpick]");
+    if (x) { const i = $(`input[value="${x.dataset.unpick}"]`, grid); if (i) { i.checked = false; i.dispatchEvent(new Event("change", { bubbles: true })); } return; }
+    open(menu.hidden);
+  };
+  grid.addEventListener("change", paint); paint();
+  const outside = (e) => { if (!dd.isConnected) return document.removeEventListener("pointerdown", outside, true); if (!dd.contains(e.target)) open(false); };
+  document.addEventListener("pointerdown", outside, true);
+  dd.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { e.stopPropagation(); open(false); btn.focus(); } });
 }
 
 function checkFileSize(file) {

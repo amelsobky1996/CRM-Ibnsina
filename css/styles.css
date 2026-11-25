@@ -2709,3 +2709,35 @@ img.g-av.g-photo { object-fit: cover; background: var(--card-2); border-radius: 
 .g-noadmin { background: color-mix(in srgb, #F59E0B 9%, var(--card)); }
 .g-noadmin > .i { color: #B45309; flex: none; }
 .composer[hidden] { display: none !important; }
+
+/* ===== people picker as a dropdown (new task / edit assignees) ===== */
+.pdd { position: relative; }
+.pdd-trigger { width: 100%; min-height: 48px; height: auto; display: flex; align-items: center; gap: 8px; padding: 6px 12px; cursor: pointer; text-align: start; background: var(--card); }
+.pdd.open .pdd-trigger { border-color: var(--brand); box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 14%, transparent); }
+.pdd-sel { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.pdd-ph { color: var(--ink-3); font-size: 14px; padding: 6px 2px; }
+.pdd-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 3px 4px 3px 10px; border-radius: 99px; background: color-mix(in srgb, var(--brand) 9%, var(--card)); border: 1px solid color-mix(in srgb, var(--brand) 25%, transparent); font-size: 13px; }
+html[dir="rtl"] .pdd-chip { padding: 3px 10px 3px 4px; }
+.pdd-chip .av { --s: 26px; }
+.pdd-chip b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: plaintext; }
+.pdd-chip i { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: 99px; color: var(--ink-3); cursor: pointer; font-style: normal; }
+.pdd-chip i:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.pdd-chip i svg { width: 13px; height: 13px; }
+.pdd-caret { flex: none; display: grid; place-items: center; color: var(--ink-3); transition: transform .2s var(--ease); }
+.pdd.open .pdd-caret { transform: rotate(180deg); }
+.pdd-menu { position: absolute; inset-inline: 0; top: calc(100% + 6px); z-index: 30; padding: 10px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-3); animation: pdd-in .18s var(--ease); }
+.pdd.up .pdd-menu { top: auto; bottom: calc(100% + 6px); }
+.pdd-menu[hidden] { display: none; }
+@keyframes pdd-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.pdd .pdd-list { display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }
+.pdd .pick-p { border: 0; border-radius: 12px; padding: 8px 10px; background: transparent; }
+.pdd .pick-p:hover { background: var(--bg-2, color-mix(in srgb, var(--ink) 5%, transparent)); }
+.pdd .pick-p:has(input:checked) { background: color-mix(in srgb, var(--brand) 9%, var(--card)); }
+.pdd .pick-p .av { --s: 34px; }
+.pdd .pick-p .tp-name { flex: 1; min-width: 0; }
+.pdd .pick-p .tp-name b, .pdd .pick-p .tp-name small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pdd-empty { margin: 0; padding: 14px; text-align: center; color: var(--ink-3); font-size: 13.5px; }
+@media (max-width: 720px) {
+  .pdd-menu { position: static; margin-top: 8px; box-shadow: var(--shadow-2, 0 10px 30px -12px rgba(6, 24, 60, .25)); }
+  .pdd .pdd-list { max-height: 50dvh; }
+}
