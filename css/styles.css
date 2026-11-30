@@ -2741,3 +2741,30 @@ html[dir="rtl"] .pdd-chip { padding: 3px 10px 3px 4px; }
   .pdd-menu { position: static; margin-top: 8px; box-shadow: var(--shadow-2, 0 10px 30px -12px rgba(6, 24, 60, .25)); }
   .pdd .pdd-list { max-height: 50dvh; }
 }
+
+/* ===== Backlog (v28) ===== */
+:root { --s-back: #8A5A12; --s-back-bg: #FBF1DF; }
+html[data-theme="dark"] { --s-back: #F2C27A; --s-back-bg: rgba(242, 194, 122, .14); }
+.s-backlog { color: var(--s-back); background: var(--s-back-bg); }
+.kb-col.c-backlog { --tone: #C98A24; }
+.kb-col.c-backlog .kb-drop { background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--tone) 5%, transparent) 0 10px, transparent 10px 20px); }
+.kb-search { margin: 8px 10px 2px; }
+.kb-search .input { height: 36px; font-size: 13px; border-radius: 10px; background: var(--card); }
+.kb-nores { margin: 8px 4px; text-align: center; font-size: 13px; color: var(--ink-3); }
+.kb-card[hidden] { display: none !important; }
+.bl-note { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin: 6px 0 4px; padding: 10px 12px; border-radius: 12px; background: var(--s-back-bg); color: var(--s-back); font-size: 13.5px; line-height: 1.5; }
+.bl-note > svg { flex: none; }
+.bl-note > span { flex: 1; min-width: 180px; color: var(--ink-2); }
+.nt-as-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.bl-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--ink-2); cursor: pointer; user-select: none; }
+.bl-toggle input { position: absolute; opacity: 0; pointer-events: none; }
+.bl-toggle i { position: relative; width: 34px; height: 20px; border-radius: 99px; background: var(--line-2); transition: background .2s; flex: none; }
+.bl-toggle i::after { content: ""; position: absolute; top: 3px; inset-inline-start: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: transform .2s var(--ease); }
+.bl-toggle input:checked + i { background: #C98A24; }
+.bl-toggle input:checked + i::after { transform: translateX(14px); }
+html[dir="rtl"] .bl-toggle input:checked + i::after { transform: translateX(-14px); }
+.bl-toggle input:focus-visible + i { box-shadow: 0 0 0 3px color-mix(in srgb, #C98A24 35%, transparent); }
+.plan-route { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; }
+#plan .pdd-menu { position: static; margin-top: 8px; box-shadow: none; animation: none; }
+#plan .pdd .pdd-list { max-height: 300px; }
+.plan-title { margin: 0 0 14px; font-weight: 600; color: var(--ink); }

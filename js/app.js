@@ -11,7 +11,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const MAX_FILE_MB = 50;
-const STATUS = { todo: "جديدة", in_progress: "قيد التنفيذ", review: "مراجعة", blocked: "متوقفة", done: "مكتملة" };
+const STATUS = { backlog: "باك لوج", todo: "جديدة", in_progress: "قيد التنفيذ", review: "مراجعة", blocked: "متوقفة", done: "مكتملة" };
 const PRIORITY = { high: "عالية", medium: "متوسطة", low: "منخفضة" };
 const GENDER = { male: "ذكر", female: "أنثى" };
 const genderPill = (g) => g ? `<span class="g-pill g-${g}">${g === "female" ? "♀" : "♂"} ${GENDER[g]}</span>` : `<span class="meta" style="margin:0">—</span>`;
@@ -91,7 +91,7 @@ const fmtDateTime = (d) => d ? new Date(d).toLocaleString(LOCALE(),
 const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 const daysUntil = (dateStr) => Math.round((new Date(dateStr + "T00:00:00") - today()) / 86400000);
 const fmtSize = (b) => b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(0) + " KB" : (b / 1048576).toFixed(1) + " MB";
-const isOverdue = (t) => t.status !== "done" && t.deadline && daysUntil(t.deadline) < 0;
+const isOverdue = (t) => t.status !== "done" && t.status !== "backlog" && t.deadline && daysUntil(t.deadline) < 0;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function toast(msg, bad = false) {
@@ -220,7 +220,8 @@ function canManageTask(t) {
     (t.created_by && isAncestor(me, t.created_by)) ||
     t.assignees.some((u) => isAncestor(me, u));
 }
-const canWorkOn = (t) => canManageTask(t) || t.assignees.includes(state.me.id);
+// backlog tasks belong to nobody yet: their creator, managers and admins can groom and assign them
+const canWorkOn = (t) => canManageTask(t) || t.assignees.includes(state.me.id) || (t.status === "backlog" && isManager());
 // must mirror the "tasks delete" RLS policy
 const canDeleteTask = (t) => state.me.is_admin || t.created_by === state.me.id || (t.created_by && isAncestor(state.me.id, t.created_by));
 const canEditProject = (p) => state.me.is_admin || p.created_by === state.me.id || p.lead_id === state.me.id ||
@@ -1219,7 +1220,7 @@ function renderTasks() {
   if (v.user) base = base.filter((t) => t.assignees.includes(v.user));
   if (v.project) base = base.filter((t) => t.project_id === v.project);
 
-  const open = base.filter((t) => t.status !== "done");
+  const open = base.filter((t) => t.status !== "done" && t.status !== "backlog");
   const stats = {
     open: open.length,
     overdue: base.filter(isOverdue).length,
@@ -1230,7 +1231,7 @@ function renderTasks() {
   let list = base;
   if (v.status === "overdue") list = list.filter(isOverdue);
   else if (v.status === "week") list = list.filter((t) => t.status !== "done" && t.deadline && daysUntil(t.deadline) >= 0 && daysUntil(t.deadline) <= 7);
-  else if (v.status === "open") list = list.filter((t) => t.status !== "done");
+  else if (v.status === "open") list = list.filter((t) => t.status !== "done" && t.status !== "backlog");
   else if (v.status !== "all") list = list.filter((t) => t.status === v.status);
   if (v.q) {
     const q = v.q.toLowerCase().trim(), qn = q.replace(/^#/, "");
@@ -1238,6 +1239,8 @@ function renderTasks() {
   }
   list = sortTasks(list);
   const board = getView() === "board" && !arch;
+  let backlog = tasksForTab("all").filter((t) => t.status === "backlog" && (!v.project || t.project_id === v.project));
+  if (v.q) { const q = v.q.toLowerCase().trim(), qn = q.replace(/^#/, ""); backlog = backlog.filter((t) => (/^\d+$/.test(qn) && String(t.task_no) === qn) || t.title.toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q)); }
   const filterUser = v.user && profile(v.user);
   const filterProj = project(v.project);
   const firstName = state.me.full_name.split(" ")[0];
@@ -1289,7 +1292,7 @@ function renderTasks() {
       <select class="input" id="proj-filter" aria-label="المشروع">${projectOptions(v.project, { includeArchivedId: v.project, emptyLabel: "كل المشاريع" })}</select>
       <div class="input-icon search">${icon("search", "sm")}<input class="input" id="q" type="search" placeholder="${tx("ابحث بالاسم أو رقم المهمة")}" value="${esc(v.q)}"></div>
     </div>
-    ${board ? boardHtml(list) : `<div class="list ${arch ? "list-arch" : ""} ${state.animate ? "stagger" : ""}">
+    ${board ? boardHtml(list, sortTasks(backlog)) : `<div class="list ${arch ? "list-arch" : ""} ${state.animate ? "stagger" : ""}">
       ${list.length ? `<div class="list-head"><span>الحالة</span><span>المهمة</span><span>المسؤولين</span><span>الموعد</span><span>الإنجاز</span><span></span></div>` : ""}
       ${list.map((t, i) => {
         const p = project(t.project_id);
@@ -1387,17 +1390,19 @@ function afterRender() {
 function closeModal() {
   const ov = $("#modal-root .overlay");
   if (!ov) return;
+  const oc = ov._onClose; ov._onClose = null; oc?.();
   cleanupDrawer();
   document.body.style.overflow = "";
   if (reduceMotion) { $("#modal-root").innerHTML = ""; flushCoreRepaint(); return; }
   ov.classList.add("closing");
   setTimeout(() => { if (ov.isConnected) $("#modal-root").innerHTML = ""; flushCoreRepaint(); }, 200);
 }
-function openModal(html, { drawer = false, label = "", wide = false } = {}) {
+function openModal(html, { drawer = false, label = "", wide = false, onClose = null } = {}) {
   cleanupDrawer();
   $("#modal-root").innerHTML = `<div class="overlay ${drawer ? "drawer" : ""}" role="dialog" aria-modal="true" aria-label="${esc(label)}">${drawer ? `<div class="panel">${html}</div>` : `<div class="modal ${wide ? "wide" : ""}">${html}</div>`}</div>`;
   document.body.style.overflow = "hidden";
   const ov = $("#modal-root .overlay");
+  ov._onClose = onClose;
   ov.addEventListener("mousedown", (e) => { if (e.target === ov) closeModal(); });
   setTimeout(() => $("input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled])", ov)?.focus(), 60);
   return ov;
@@ -1506,7 +1511,7 @@ async function askMoveToDone() {
 function openNewTask(status = "todo", colId = null) {
   const col = colId && colById(colId);
   const ov = openModal(`
-    <h2>مهمة جديدة${col ? ` <span class="pill s-col" style="--sc:${esc(col.color)}">${esc(col.name)}</span>` : status !== "todo" && STATUS[status] ? ` <span class="pill s-${status}">${STATUS[status]}</span>` : ""}</h2>
+    <h2>مهمة جديدة${col ? ` <span class="pill s-col" style="--sc:${esc(col.color)}">${esc(col.name)}</span>` : status !== "todo" && status !== "backlog" && STATUS[status] ? ` <span class="pill s-${status}">${STATUS[status]}</span>` : ""}</h2>
     <form id="nt">
       <label class="field"><span>عنوان المهمة</span><input class="input" name="title" maxlength="200" required></label>
       <label class="field mention-host"><span>التفاصيل${state.descMentions ? ` <em class="hint-inline">${tx("اكتب @ عشان تعمل منشن لحد")}</em>` : ""}</span><textarea class="input" name="description" rows="3"></textarea></label>
@@ -1517,7 +1522,9 @@ function openNewTask(status = "todo", colId = null) {
         <label class="field"><span>${tx("تاريخ البداية")}</span><input class="input" type="date" name="start_date" value="${cairoToday()}"></label>
         <label class="field"><span>${tx("تاريخ النهاية")}</span><input class="input" type="date" name="deadline" min="${cairoToday()}"></label>
       </div>
-      <div class="field"><span>إسناد إلى</span>${peoplePicker([state.me.id])}</div>
+      <div class="field nt-assign"><span class="nt-as-head">${tx("إسناد إلى")}<label class="bl-toggle"><input type="checkbox" name="to_backlog" ${status === "backlog" ? "checked" : ""}><i></i>${tx("حطها في الباك لوج من غير إسناد")}</label></span>
+        <div class="nt-as-pick" ${status === "backlog" ? "hidden" : ""}>${peoplePicker([state.me.id])}</div>
+        <p class="bl-note nt-bl-note" ${status === "backlog" ? "" : "hidden"}>${icon("inbox", "sm")}<span>${tx("المهمة هتستنى في الباك لوج. لما تتنقل لـ «جديدة» تقدر تسندها لأي موظف.")}</span></p></div>
       <div class="field" id="nt-steps"><span>${tx("الخطوات (اختياري)")}</span>
         <div class="subtasks ns-list"></div>
         <div class="sub-add"><input class="input" id="ns-new" placeholder="أضف خطوة واضغط Enter" maxlength="300" aria-label="خطوة جديدة"><button type="button" class="btn sm" id="ns-add">${icon("plus", "sm")}إضافة</button></div>
@@ -1532,6 +1539,8 @@ function openNewTask(status = "todo", colId = null) {
       </div>
     </form>`, { label: "مهمة جديدة", wide: true });
   wirePeopleSearch(ov);
+  const blt = $("[name=to_backlog]", ov);
+  if (blt) blt.onchange = () => { $(".nt-as-pick", ov).hidden = blt.checked; $(".nt-bl-note", ov).hidden = !blt.checked; };
   $("[data-close]", ov).onclick = closeModal;
   wireDateRange(ov);
   if (state.descMentions) wireMentions($("textarea[name=description]", ov), $(".mention-host", ov), descMentionPeople());
@@ -1577,9 +1586,10 @@ function openNewTask(status = "todo", colId = null) {
     e.preventDefault();
     const f = new FormData(e.target);
     const title = String(f.get("title")).trim();
-    const assignees = f.getAll("assignee");
+    const toBacklog = f.has("to_backlog");
+    const assignees = toBacklog ? [] : f.getAll("assignee");
     if (!title) return err("اكتب عنوان المهمة");
-    if (!assignees.length) return err("اختار شخص واحد على الأقل");
+    if (!toBacklog && !assignees.length) return err("اختار شخص واحد على الأقل");
     if (f.get("start_date") && f.get("deadline") && f.get("deadline") < f.get("start_date")) return err(tx("تاريخ النهاية لازم يكون بعد تاريخ البداية أو في نفس اليوم"));
     try { [...fileInput.files].forEach(checkFileSize); } catch (ex) { return err(ex.message); }
     const btn = e.submitter; btn.disabled = true; btn.textContent = "جاري الحفظ…";
@@ -1592,13 +1602,12 @@ function openNewTask(status = "todo", colId = null) {
         deadline: f.get("deadline") || null,
         priority: f.get("priority"),
         project_id: f.get("project_id") || null,
-        status: STATUS[status] ? status : "todo",
-        ...(col && (f.get("project_id") || null) === col.project_id ? { status_id: col.id } : {}),
+        status: toBacklog ? "backlog" : STATUS[status] && status !== "backlog" ? status : "todo",
+        ...(!toBacklog && col && (f.get("project_id") || null) === col.project_id ? { status_id: col.id } : {}),
         created_by: state.me.id,
       }).select().single();
       if (error) throw error;
-      const { error: e2 } = await sb.from("task_assignees").insert(assignees.map((u) => ({ task_id: task.id, user_id: u })));
-      if (e2) throw e2;
+      if (assignees.length) { const { error: e2 } = await sb.from("task_assignees").insert(assignees.map((u) => ({ task_id: task.id, user_id: u }))); if (e2) throw e2; }
       const steps = pendingSteps.map((x) => x.trim()).filter(Boolean);
       if (steps.length) {
         const { error: e4 } = await sb.from("task_subtasks").insert(steps.map((title, i) => ({ task_id: task.id, title, position: i })));
@@ -1734,7 +1743,7 @@ function wireMentions(ta, host, people) {
 function statusOptions(pid, selected) {
   const cols = pid ? projCols(pid) : [];
   return cols.length
-    ? cols.map((c) => `<option value="${c.id}" ${c.id === selected ? "selected" : ""}>${esc(c.name)}</option>`).join("")
+    ? `<option value="backlog" ${selected === "backlog" ? "selected" : ""}>${tx(STATUS.backlog)}</option>` + cols.map((c) => `<option value="${c.id}" ${c.id === selected ? "selected" : ""}>${esc(c.name)}</option>`).join("")
     : Object.entries(STATUS).map(([k, l]) => `<option value="${k}" ${selected === k ? "selected" : ""}>${l}</option>`).join("");
 }
 function openTask(id) {
@@ -1771,7 +1780,7 @@ function openTask(id) {
         <select class="input" name="project_id" ${edit ? "" : "disabled"}>${projectOptions(t.project_id, { includeArchivedId: t.project_id })}</select></label>
       <div class="row2">
         <label class="field"><span>الحالة</span>
-          <select class="input" name="status" ${work ? "" : "disabled"}>${statusOptions(t.project_id, taskCol(t)?.id || t.status)}</select></label>
+          <select class="input" name="status" ${work ? "" : "disabled"}>${statusOptions(t.project_id, t.status === "backlog" ? "backlog" : taskCol(t)?.id || t.status)}</select></label>
         <label class="field"><span>الأولوية</span>
           <select class="input" name="priority" ${edit ? "" : "disabled"}>${Object.entries(PRIORITY).map(([k, l]) => `<option value="${k}" ${t.priority === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       </div>
@@ -1790,8 +1799,9 @@ function openTask(id) {
 
       <div class="section">
         <h3>${icon("users", "sm")}المسؤولين عن المهمة</h3>
+        ${t.status === "backlog" ? `<div class="bl-note">${icon("inbox", "sm")}<span>${tx("المهمة في الباك لوج ومش مسندة لحد. لما تتنقل لـ «جديدة» تتسند لأي موظف.")}</span>${work ? `<button type="button" class="btn sm primary" id="bl-plan">${icon("users", "sm")}${tx("إسناد ونقل لـ «جديدة»")}</button>` : ""}</div>` : ""}
         <div class="assignee-list">${t.assignees.map((u) => profile(u)).filter(Boolean).map((p) => `<span class="tag">${avatar(p, "sm")}${esc(p.full_name)}</span>`).join("")}</div>
-        ${manage ? `<button type="button" class="btn sm" id="edit-as" style="margin-top:10px">${icon("edit", "sm")}تعديل المسؤولين</button><div id="as-edit" hidden style="margin-top:10px">${peoplePicker(t.assignees)}</div>` : ""}
+        ${manage && t.status !== "backlog" ? `<button type="button" class="btn sm" id="edit-as" style="margin-top:10px">${icon("edit", "sm")}تعديل المسؤولين</button><div id="as-edit" hidden style="margin-top:10px">${peoplePicker(t.assignees)}</div>` : ""}
       </div>
 
       ${work ? `<p class="err" id="td-err" style="margin-top:16px"></p>` : ""}
@@ -1871,6 +1881,8 @@ function openTask(id) {
     const match = pid && projCols(pid).find((c) => c.kind === k);
     status.innerHTML = statusOptions(pid, match ? match.id : k);
   };
+  const blp = $("#bl-plan", ov);
+  if (blp) blp.onclick = () => { closeModal(); planBacklog(t.id, t.project_id ? (projCols(t.project_id).find((c) => c.kind === "todo") || projCols(t.project_id)[0])?.id || "todo" : "todo"); };
   const ea = $("#edit-as", ov);
   if (ea) ea.onclick = () => { $("#as-edit", ov).hidden = false; ea.hidden = true; };
 
@@ -1918,7 +1930,10 @@ function openTask(id) {
     const f = new FormData(e.target);
     const tdErr = (m) => { $("#td-err", ov).textContent = ""; requestAnimationFrame(() => $("#td-err", ov).textContent = m); };
     const sv = String(f.get("status") || "");
-    const patch = colById(sv) ? { status_id: sv } : { status: sv };
+    const leaving = t.status === "backlog" && sv !== "backlog", entering = t.status !== "backlog" && sv === "backlog";
+    if (entering && t.assignees.length && !(await confirmDialog({ title: tx("ترجّع #{n} للباك لوج؟", { n: t.task_no }), body: tx("هتتشال من عند المسؤولين عنها ({n})، وتتسند تاني لما تطلع من الباك لوج.", { n: t.assignees.length }), ok: tx("رجّعها"), ic: "inbox", danger: false }))) return;
+    // leaving the backlog goes through the assign step; the other fields are saved first
+    const patch = leaving ? {} : colById(sv) ? { status_id: sv } : { status: sv };
     if (!range.disabled) patch.progress = Number(f.get("progress"));
     if (edit) {
       patch.title = String(f.get("title")).trim();
@@ -1933,9 +1948,9 @@ function openTask(id) {
     }
     const btn = e.submitter; btn.disabled = true;
     try {
-      const { error } = await sb.from("tasks").update(patch).eq("id", t.id);
-      if (error) throw error;
-      if (manage && !$("#as-edit", ov).hidden) {
+      if (Object.keys(patch).length) { const { error } = await sb.from("tasks").update(patch).eq("id", t.id); if (error) throw error; }
+      if (leaving) { closeModal(); await loadTasks(); route(); planBacklog(t.id, sv); return; }
+      if (manage && !entering && $("#as-edit", ov) && !$("#as-edit", ov).hidden) {
         const next = new Set(f.getAll("assignee"));
         if (!next.size) throw new Error("لازم يفضل شخص واحد مسؤول على الأقل");
         const add = [...next].filter((u) => !t.assignees.includes(u));
@@ -2777,15 +2792,20 @@ function kbCard(t) {
     <div class="kb-foot">${avatarsCell(t.assignees)}<span class="progress"><span class="bar ${t.status === "done" ? "done" : ""}"><i style="width:${t.progress}%"></i></span><span class="num">${t.progress}%</span></span></div>
   </article>`;
 }
-const BOARD_COLS = ["todo", "in_progress", "review", "done", "blocked"];
+const BOARD_COLS = ["backlog", "todo", "in_progress", "review", "done", "blocked"];
+const COL_KINDS = BOARD_COLS.filter((k) => k !== "backlog");
 // on a single project's board the columns are that project's own; otherwise one column per status kind
-function boardHtml(list) {
+function boardHtml(list, backlog = []) {
   const pid = state.view.project && project(state.view.project) ? state.view.project : null;
   const custom = pid ? projCols(pid) : [];
   const canCols = !!pid && isManager();
-  const cols = custom.length
-    ? custom.map((c) => ({ key: c.id, name: esc(c.name), color: c.color, kind: c.kind, col: c, items: list.filter((t) => taskCol(t)?.id === c.id) }))
-    : BOARD_COLS.map((k) => ({ key: k, name: STATUS[k], color: null, kind: k, items: list.filter((t) => t.status === k) }));
+  const work = list.filter((t) => t.status !== "backlog");
+  // the backlog is one shared column before "New", whatever the project's own columns are
+  const blCol = { key: "backlog", name: tx(STATUS.backlog), color: null, kind: "backlog", items: backlog };
+  const cols = [blCol].concat(custom.length
+    ? custom.map((c) => ({ key: c.id, name: esc(c.name), color: c.color, kind: c.kind, col: c, items: work.filter((t) => taskCol(t)?.id === c.id) }))
+    : COL_KINDS.map((k) => ({ key: k, name: STATUS[k], color: null, kind: k, items: work.filter((t) => t.status === k) })));
+  const blq = state.backlogQ || "";
   return `<div class="board ${state.animate ? "stagger" : ""} ${custom.length ? "custom" : ""}" id="board" data-mode="${custom.length ? "custom" : "kind"}">${cols.map((c, ci) => `
     <section class="kb-col c-${c.kind}" data-col="${c.key}" style="--i:${ci};${c.color ? `--tone:${esc(c.color)}` : ""}" aria-label="${c.name}">
       <header>
@@ -2795,7 +2815,8 @@ function boardHtml(list) {
           ${canCols ? `<button class="kb-icon" data-colmenu="${c.key}" title="${tx("خيارات العمود")}" aria-label="${tx("خيارات العمود")}">${icon("dots", "sm")}</button>` : ""}
         </span>
       </header>
-      <div class="kb-drop">${c.items.map(kbCard).join("")}<div class="kb-empty" ${c.items.length ? "hidden" : ""}>${tx("اسحب مهمة هنا")}</div></div>
+      ${c.kind === "backlog" ? `<div class="kb-search input-icon">${icon("search", "sm")}<input class="input" type="search" id="bl-q" placeholder="${tx("دوّر في الباك لوج")}" value="${esc(blq)}" autocomplete="off"></div>` : ""}
+      <div class="kb-drop">${c.items.map(kbCard).join("")}<div class="kb-empty" ${c.items.length ? "hidden" : ""}>${c.kind === "backlog" ? tx("الأفكار والمهام اللي لسه محدش اتسندله تتحط هنا") : tx("اسحب مهمة هنا")}</div><p class="kb-nores" hidden>${tx("مفيش نتايج")}</p></div>
     </section>`).join("")}
     ${canCols ? `<button class="kb-col-add" id="kb-col-add">${icon("plus")}<span>${tx("إضافة عمود")}</span></button>` : ""}
   </div>`;
@@ -2814,7 +2835,7 @@ function openColModal(pid, col = null) {
           <label class="sw-custom" title="${tx("لون تاني")}"><input type="color" name="custom" value="${esc(color)}" aria-label="${tx("لون تاني")}"></label>
         </div></div>
       <label class="field"><span>${tx("بتتحسب في التقارير كـ")}</span>
-        <select class="input" name="kind">${BOARD_COLS.map((k) => `<option value="${k}" ${(col?.kind || "in_progress") === k ? "selected" : ""}>${STATUS[k]}</option>`).join("")}</select>
+        <select class="input" name="kind">${COL_KINDS.map((k) => `<option value="${k}" ${(col?.kind || "in_progress") === k ? "selected" : ""}>${STATUS[k]}</option>`).join("")}</select>
         <small class="hint">${tx("المهام اللي في عمود من نوع «مكتملة» بتتحسب مخلّصة.")}</small></label>
       <p class="err" id="colf-err"></p>
       <div class="modal-foot"><span class="spacer"></span>
@@ -2931,7 +2952,19 @@ function wireBoard() {
   sizeBoard();
   const board = $("#board"); if (!board) return;
   const customBoard = board.dataset.mode === "custom";
-  $$("[data-add]", board).forEach((b) => b.onclick = () => customBoard ? openNewTask(colById(b.dataset.add)?.kind || "todo", b.dataset.add) : openNewTask(b.dataset.add));
+  $$("[data-add]", board).forEach((b) => b.onclick = () => b.dataset.add === "backlog" ? openNewTask("backlog") : customBoard ? openNewTask(colById(b.dataset.add)?.kind || "todo", b.dataset.add) : openNewTask(b.dataset.add));
+  const blq = $("#bl-q", board);
+  if (blq) {
+    const run = () => {
+      const q = (state.backlogQ = blq.value).toLowerCase().trim(), qn = q.replace(/^#/, "");
+      const col = blq.closest(".kb-col"), cards = $$(".kb-card", col);
+      let n = 0;
+      cards.forEach((c) => { const t = state.tasks.find((x) => x.id === c.dataset.id); const hit = !q || (t && ((/^\d+$/.test(qn) && String(t.task_no) === qn) || t.title.toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q))); c.hidden = !hit; n += hit ? 1 : 0; });
+      $(".kb-n", col).textContent = q ? `${n}/${cards.length}` : cards.length;
+      $(".kb-nores", col).hidden = !(q && cards.length && !n);
+    };
+    blq.oninput = run; blq.onpointerdown = (e) => e.stopPropagation(); if (blq.value) run();
+  }
   $$("[data-colmenu]", board).forEach((b) => b.onclick = (e) => { e.stopPropagation(); openColMenu(b, b.dataset.colmenu); });
   const addCol = $("#kb-col-add", board); if (addCol) addCol.onclick = () => openColModal(state.view.project);
   $$(".kb-card", board).forEach((c) => {
@@ -2974,7 +3007,11 @@ function wireBoard() {
         cleanup();
         if (!wasActive) return;
         boardJustDragged = Date.now();
-        if (target && target !== d.from) (board.dataset.mode === "custom" ? moveTaskToCol(d.id, target) : moveTask(d.id, target));
+        if (target && target !== d.from) {
+          if (target === "backlog") moveToBacklog(d.id);
+          else if (d.from === "backlog") planBacklog(d.id, target);
+          else (board.dataset.mode === "custom" ? moveTaskToCol(d.id, target) : moveTask(d.id, target));
+        }
         else { renderTasks(); afterRender(); }
       };
       function cleanup() {
@@ -3051,6 +3088,59 @@ async function moveTaskToCol(id, colId) {
   const { error } = await sb.from("tasks").update({ status_id: c.id }).eq("id", id);
   if (error) { Object.assign(t, prev); renderTasks(); afterRender(); return toast(friendly(error), true); }
   if (c.kind === "done" && prev.status !== "done") toast(blockedWarn(t) || "برافو! المهمة اكتملت", !!blockedWarn(t));
+}
+
+// back to the backlog: the task loses its assignees (they get it off their plate)
+async function moveToBacklog(id) {
+  const t = state.tasks.find((x) => x.id === id);
+  if (!t || t.status === "backlog") return;
+  if (!canWorkOn(t)) { renderTasks(); afterRender(); return toast("مش مسموح لك تعمل الخطوة دي", true); }
+  if (t.assignees.length && !(await confirmDialog({ title: tx("ترجّع #{n} للباك لوج؟", { n: t.task_no }), body: tx("هتتشال من عند المسؤولين عنها ({n})، وتتسند تاني لما تطلع من الباك لوج.", { n: t.assignees.length }), ok: tx("رجّعها"), ic: "inbox", danger: false }))) { renderTasks(); afterRender(); return; }
+  const prev = { status: t.status, status_id: t.status_id, assignees: t.assignees, completed_at: t.completed_at };
+  t.status = "backlog"; t.status_id = null; t.assignees = []; t.completed_at = null;
+  renderTasks(); afterRender();
+  $(`.kb-card[data-id="${id}"]`)?.classList.add("landed");
+  const { error } = await sb.from("tasks").update({ status: "backlog" }).eq("id", id);
+  if (error) { Object.assign(t, prev); renderTasks(); afterRender(); return toast(friendly(error), true); }
+  toast(tx("رجعت للباك لوج"));
+}
+// out of the backlog: pick who takes it, then it lands in the target column (a status kind or a project column id)
+function planBacklog(id, target = "todo") {
+  const t = state.tasks.find((x) => x.id === id);
+  const back = () => { if ($("#board")) { renderTasks(); afterRender(); } };
+  if (!t) return back();
+  if (!canWorkOn(t)) { back(); return toast("مش مسموح لك تعمل الخطوة دي", true); }
+  const col = colById(target), kind = col ? col.kind : (STATUS[target] ? target : "todo");
+  const where = col ? esc(col.name) : tx(STATUS[kind]);
+  let done = false;
+  const ov = openModal(`
+    <h2>${tx("إسناد المهمة")} <span class="tno">#${t.task_no}</span></h2>
+    <p class="plan-route"><span class="pill s-backlog">${tx(STATUS.backlog)}</span>${icon("chev", "sm")}${col ? `<span class="pill s-col" style="--sc:${esc(col.color)}">${where}</span>` : `<span class="pill s-${kind}">${where}</span>`}</p>
+    <p class="plan-title">${esc(t.title)}</p>
+    <form id="plan">
+      <div class="field"><span>${tx("إسناد إلى")}</span>${peoplePicker([])}</div>
+      <p class="err" id="plan-err"></p>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" data-close>${tx("إلغاء")}</button>
+        <span class="spacer"></span>
+        <button class="btn primary" type="submit">${icon("check", "sm")}${tx("إسناد ونقل")}</button>
+      </div>
+    </form>`, { label: tx("إسناد المهمة"), onClose: () => { if (!done) back(); } });
+  wirePeopleSearch(ov);
+  setTimeout(() => $(".pdd-trigger", ov)?.click(), 60);
+  $("[data-close]", ov).onclick = closeModal;
+  $("#plan", ov).onsubmit = async (e) => {
+    e.preventDefault();
+    const who = new FormData(e.target).getAll("assignee");
+    if (!who.length) { $("#plan-err", ov).textContent = tx("اختار موظف واحد على الأقل"); return; }
+    const btn = e.submitter; btn.disabled = true;
+    const { error } = await sb.rpc("plan_backlog_task", { p_task: t.id, p_assignees: who, p_status: kind, p_status_id: col ? col.id : null });
+    if (error) { btn.disabled = false; $("#plan-err", ov).textContent = friendly(error); return; }
+    done = true;
+    await loadTasks(); closeModal(); state.animate = false; route();
+    $(`.kb-card[data-id="${t.id}"]`)?.classList.add("landed");
+    toast(tx("اتسندت لـ {who}", { who: who.map((u) => profile(u)?.full_name.split(" ")[0]).filter(Boolean).join("، ") }));
+  };
 }
 
 /* =====================================================================
