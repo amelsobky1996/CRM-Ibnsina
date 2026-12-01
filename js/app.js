@@ -307,8 +307,39 @@ async function loadProjects() {
   state.projById = new Map(data.map((p) => [p.id, p]));
 }
 
-async function adminCall(body) {
+// sign out of THIS device only, and always land on the login screen even if the server
+// says the session is already gone (it was ended from another device)
+async function logout(message = "") {
+  try { await dropPushForLogout(); } catch { /* ignore */ }
+  try { await Promise.race([sb.auth.signOut({ scope: "local" }), new Promise((r) => setTimeout(r, 4000))]); } catch { /* ignore */ }
+  try { Object.keys(localStorage).filter((k) => /^sb-.*-auth-token/.test(k)).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+  renderLogin(message);
+}
+const SESSION_GONE = "انتهت الجلسة على الجهاز ده. سجّل دخول تاني.";
+const sessionGone = (e) => e && (e.status === 401 || e.status === 403 || /session.?not.?found|refresh.?token|jwt|invalid claim/i.test(`${e.code || ""} ${e.message || ""}`));
+// the server can end a session (logout elsewhere, password change): detect it instead of failing silently
+async function checkSession() {
+  if (!state.me) return true;
+  const { error } = await sb.auth.getUser();
+  if (error && sessionGone(error)) {
+    const { error: rErr } = await sb.auth.refreshSession();
+    if (!rErr) return true;
+    await logout(SESSION_GONE);
+    return false;
+  }
+  return true;
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkSession().catch(() => {}); });
+
+async function adminCall(body, retried = false) {
   const { data, error } = await sb.functions.invoke("admin-users", { body });
+  if (error && error.context?.status === 401 && !retried) {
+    // the token belongs to a session the server already ended: refresh once, else sign in again
+    const { error: rErr } = await sb.auth.refreshSession();
+    if (!rErr) return adminCall(body, true);
+    await logout(SESSION_GONE);
+    throw new Error(tx(SESSION_GONE));
+  }
   if (error) {
     let msg = error.message;
     try { const j = await error.context.json(); msg = j.error || msg; } catch { /* ignore */ }
@@ -467,12 +498,13 @@ async function boot(userId) {
     await loadProfiles();
     state.me = profile(userId);
     if (!state.me) throw new Error("لا يوجد ملف موظف مرتبط بهذا الحساب");
-    if (!state.me.active) { await sb.auth.signOut(); return renderLogin("الحساب ده موقوف. كلّم مديرك."); }
+    if (!state.me.active) return logout("الحساب ده موقوف. كلّم مديرك.");
     syncPrefsFromProfile();
     await Promise.all([loadTasks(), loadProjects(), loadStatuses(), loadNotifs(), loadMessages(), loadAttMeta(), loadGroups().catch((e) => console.error(e))]);
     renderShell();
     subscribe();
     syncPush();
+    checkSession().catch(() => {});
   } catch (e) {
     console.error(e);
     renderLogin(friendly(e));
@@ -979,7 +1011,7 @@ function renderNav() {
       case "photo": return changeMyPhoto();
       case "lang": setLang(LANG === "en" ? "ar" : "en"); savePrefs(); state.animate = false; return renderShell();
       case "pass": return openPasswordModal(me);
-      case "logout": await dropPushForLogout(); return sb.auth.signOut();
+      case "logout": return logout();
     }
   });
 }
@@ -1092,7 +1124,7 @@ function openMoreSheet(rest) {
   $$(".sheet-list a", ov).forEach((a) => a.addEventListener("click", () => closeModal()));
   $('[data-act="photo"]', ov).onclick = () => { closeModal(); changeMyPhoto(); };
   $('[data-act="pass"]', ov).onclick = () => { closeModal(); setTimeout(() => openPasswordModal(me), 220); };
-  $('[data-act="out"]', ov).onclick = async () => { closeModal(); await dropPushForLogout(); sb.auth.signOut(); };
+  $('[data-act="out"]', ov).onclick = () => { closeModal(); logout(); };
 }
 
 function currentRoute() {
