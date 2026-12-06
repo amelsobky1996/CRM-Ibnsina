@@ -2932,6 +2932,3 @@ html[data-theme="dark"] .w-badge { color: #C6B0F5; }
 .hm-bar { height: 7px; border-radius: 99px; background: var(--line-2); overflow: hidden; }
 .hm-bar span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--ok), color-mix(in srgb, var(--ok) 70%, var(--brand))); animation: fill .9s var(--ease) both; transform-origin: right; }
 [dir="ltr"] .hm-bar span { transform-origin: left; }
-[dir="ltr"] .wl-bar span { transform-origin: left; }
-@media (max-width: 760px) {
-}
