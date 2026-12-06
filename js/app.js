@@ -75,6 +75,7 @@ const ICONS = {
   printer: '<path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
   trophy: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',
   chart: '<path d="M4 20h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/>',
+  box: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
@@ -657,7 +658,7 @@ function subscribe() {
       ch.on("postgres_changes", { event: "UPDATE", schema: "public", table: "notifications", filter: `user_id=eq.${me}` }, async () => { await loadNotifs(); renderBell(); });
     }],
     ["core", (ch) => {
-      for (const table of ["tasks", "task_assignees", "task_links", "profiles", "projects", "task_statuses", "task_delete_requests", ...(state.plansReady ? ["milestones", "milestone_members", "okrs", "okr_members"] : [])])
+      for (const table of ["tasks", "task_assignees", "task_links", "profiles", "projects", "task_statuses", "task_delete_requests", ...(state.plansReady ? ["milestones", "milestone_members", "okrs", "okr_members", "deliverables"] : [])])
         ch.on("postgres_changes", { event: "*", schema: "public", table }, reload);
     }],
     ["att", (ch) => {
@@ -1820,6 +1821,7 @@ function openTask(id) {
       <div class="${state.plansReady ? "row2" : ""}"><label class="field"><span>المشروع</span>
         <select class="input" name="project_id" ${edit ? "" : "disabled"}>${projectOptions(t.project_id, { includeArchivedId: t.project_id })}</select></label>
       ${state.plansReady ? `<label class="field"><span>${tx("الهدف المرحلي")}</span><select class="input" name="milestone_id" ${work ? "" : "disabled"}>${msOptions(t.milestone_id || "")}</select></label>` : ""}</div>
+      ${state.plansReady && t.milestone_id && msById(t.milestone_id) ? planCrumbHtml(msById(t.milestone_id)) : ""}
       <div class="row2">
         <label class="field"><span>الحالة</span>
           <select class="input" name="status" ${work ? "" : "disabled"}>${statusOptions(t.project_id, t.status === "backlog" ? "backlog" : taskCol(t)?.id || t.status)}</select></label>
@@ -3204,10 +3206,12 @@ async function loadRollups() {
 }
 async function loadPlans() {
   const rp = loadRollups().catch(() => { state.rollups = null; });
-  const [m, o] = await Promise.all([
+  const [m, o, d] = await Promise.all([
     sb.from("milestones").select("*, milestone_members(user_id)").order("created_at", { ascending: false }),
     sb.from("okrs").select("*, okr_members(user_id)").order("created_at", { ascending: false }),
+    sb.from("deliverables").select("*").order("position").order("created_at"),
   ]);
+  state.deliverables = d.error ? [] : d.data || [];
   await rp;
   if (m.error || o.error) { state.plansReady = false; state.milestones = []; state.okrs = []; return; }
   state.plansReady = true;
@@ -3231,16 +3235,39 @@ function msProgress(ms) {
   const ts = msTasks(ms);
   return ts.length ? Math.round(ts.reduce((a, t) => a + taskPct(t), 0) / ts.length) : 0;
 }
+// OKR → Deliverables (weights Σ 100) → Milestones (weights Σ 100 per deliverable) → Tasks (DB v32)
 const okrMs = (o) => (state.milestones || []).filter((m) => m.okr_id === o.id);
+const okrDl = (o) => (state.deliverables || []).filter((d) => d.okr_id === o.id);
+const dlById = (id) => (state.deliverables || []).find((d) => d.id === id);
+const dlMs = (d) => (state.milestones || []).filter((m) => m.deliverable_id === d.id);
 const weightSum = (list) => Math.round(list.reduce((a, m) => a + (Number(m.weight) || 0), 0) * 100) / 100;
-function okrProgress(o) {
-  const ms = okrMs(o);
-  if (!ms.length) return 0;
-  const w = weightSum(ms);
-  if (!w) return Math.round(ms.reduce((a, m) => a + msProgress(m), 0) / ms.length);
-  return Math.round(ms.reduce((a, m) => a + (Number(m.weight) || 0) * msProgress(m), 0) / Math.max(w, 100));
+// weighted average; equal shares while no weights are set
+function weighted(list, pctOf) {
+  if (!list.length) return 0;
+  const w = weightSum(list);
+  if (!w) return Math.round(list.reduce((a, x) => a + pctOf(x), 0) / list.length);
+  return Math.round(list.reduce((a, x) => a + (Number(x.weight) || 0) * pctOf(x), 0) / Math.max(w, 100));
 }
-const krPct = (o) => Number(o.kr_target) > 0 ? Math.min(100, Math.round(Number(o.kr_current) / Number(o.kr_target) * 100)) : 0;
+const dlProgress = (d) => weighted(dlMs(d), msProgress);
+function okrProgress(o) {
+  const dl = okrDl(o);
+  if (dl.length) return weighted(dl, dlProgress);
+  return weighted(okrMs(o), msProgress);
+}
+// quarters: OKRs run Q1–Q4; start/end dates are set from the quarter
+const QMONTH = [0, 3, 6, 9];
+function quarterRange(y, q) {
+  const sm = QMONTH[q - 1] + 1, em = sm + 2, last = new Date(y, em, 0).getDate();
+  return { start: `${y}-${pad2(sm)}-01`, end: `${y}-${pad2(em)}-${pad2(last)}` };
+}
+const quarterOfDate = (iso) => { const d = new Date(iso + "T00:00:00"); return { y: d.getFullYear(), q: Math.floor(d.getMonth() / 3) + 1 }; };
+const currentQuarter = () => quarterOfDate(cairoToday());
+function okrQuarter(o) {
+  if (!o.start_date) return null;
+  const { y, q } = quarterOfDate(o.start_date), r = quarterRange(y, q);
+  return o.start_date === r.start && o.end_date === r.end ? { y, q } : null;
+}
+const qLabel = (x) => `Q${x.q} ${x.y}`;
 const myTeamSet = () => new Set(descendants(state.me.id).map((p) => p.id));
 function canManageOkr(o) {
   if (!o) return false;
@@ -3265,11 +3292,30 @@ function msChoices(keep) {
 }
 function msOptions(selected) {
   const list = msChoices(selected);
-  return `<option value="">${tx("بدون هدف مرحلي")}</option>` + list.map((m) => `<option value="${m.id}" ${m.id === selected ? "selected" : ""}>${esc(m.title)}${m.okr_id && okrById(m.okr_id) ? ` · ${esc(okrById(m.okr_id).title)}` : ""}</option>`).join("");
+  return `<option value="">${tx("بدون هدف مرحلي")}</option>` + list.map((m) => { const { o, d } = planPath(m); return `<option value="${m.id}" ${m.id === selected ? "selected" : ""}>${esc(m.title)}${o ? ` · ${esc(o.title)}${d ? ` › ${esc(d.title)}` : ""}` : ""}</option>`; }).join("");
 }
+// where a milestone sits: its OKR and deliverable (when I can see them)
+function planPath(m) {
+  const d = m?.deliverable_id ? dlById(m.deliverable_id) : null;
+  const o = m?.okr_id ? okrById(m.okr_id) : null;
+  return { o, d };
+}
+const pathText = (m) => { const { o, d } = planPath(m); return [o?.title, d?.title, m.title].filter(Boolean).join(" › "); };
 function msChipHtml(t) {
   const m = t.milestone_id && msById(t.milestone_id);
-  return m ? `<span class="ms-chip" title="${esc(tx("تابعة للهدف المرحلي: {m}", { m: m.title }))}">${icon("flag", "sm")}<bdi>${esc(m.title)}</bdi></span>` : "";
+  if (!m) return "";
+  const { o } = planPath(m);
+  return `<span class="plan-chips" title="${esc(pathText(m))}">${o ? `<span class="okr-chip">${icon("target", "sm")}<bdi>${esc(o.title)}</bdi></span>` : ""}<span class="ms-chip">${icon("flag", "sm")}<bdi>${esc(m.title)}</bdi></span></span>`;
+}
+// full breadcrumb: OKR (quarter) › deliverable › milestone
+function planCrumbHtml(m) {
+  if (!m) return "";
+  const { o, d } = planPath(m), q = o && okrQuarter(o);
+  return `<nav class="plan-crumb" aria-label="${tx("الهدف التابعة له")}">
+    ${o ? `<a href="#/okrs" class="pc-okr">${icon("target", "sm")}<bdi>${esc(o.title)}</bdi>${q ? `<em>${qLabel(q)}</em>` : ""}</a><span class="pc-sep">‹</span>` : ""}
+    ${d ? `<span class="pc-dl">${icon("box", "sm")}<bdi>${esc(d.title)}</bdi></span><span class="pc-sep">‹</span>` : ""}
+    <a href="#/milestones" class="pc-ms" data-pc-ms="${m.id}">${icon("flag", "sm")}<bdi>${esc(m.title)}</bdi></a>
+  </nav>`;
 }
 function msDue(ms, pct) {
   if (!ms.due_date) return `<span class="t-deadline">${icon("calendar", "sm")}${tx("بدون موعد")}</span>`;
@@ -3315,10 +3361,10 @@ function renderMilestones() {
 }
 function msCard(m, i = 0) {
   const { done, total } = msCounts(m), pct = msProgress(m);
-  const o = m.okr_id && okrById(m.okr_id);
+  const { o, d } = planPath(m);
   const ppl = m.members.map(profile).filter(Boolean);
   return `<article class="ms-card" data-ms="${m.id}" tabindex="0" role="button" style="--i:${Math.min(i, 12)}" aria-label="${esc(m.title)}">
-    <div class="ms-top"><span class="ms-ic">${icon("flag")}</span><div class="grow"><h3>${esc(m.title)}</h3>${o ? `<span class="okr-chip">${icon("target", "sm")}<bdi>${esc(o.title)}</bdi>${Number(m.weight) ? ` · ${Number(m.weight)}%` : ""}</span>` : ""}</div></div>
+    <div class="ms-top"><span class="ms-ic">${icon("flag")}</span><div class="grow"><h3>${esc(m.title)}</h3>${o ? `<span class="okr-chip" title="${esc(pathText(m))}">${icon("target", "sm")}<bdi>${esc(o.title)}</bdi>${d ? ` › <bdi>${esc(d.title)}</bdi>` : ""}${Number(m.weight) ? ` · ${Number(m.weight)}%` : ""}</span>` : ""}</div></div>
     ${m.description ? `<p class="ms-desc">${esc(m.description)}</p>` : ""}
     ${pbar(pct, "lg")}
     <div class="ms-meta"><span>${icon("check", "sm")}${tx("{d} من {n} مهمة", { d: done, n: total })}</span>${msDue(m, pct)}</div>
@@ -3329,11 +3375,11 @@ function openMilestone(id) {
   const m = msById(id);
   if (!m) return toast(tx("الهدف المرحلي ده مبقاش موجود"), true);
   const ts = sortTasks(msTasks(m)), pct = msProgress(m), manage = canManageMs(m);
-  const o = m.okr_id && okrById(m.okr_id), creator = profile(m.created_by);
+  const { o } = planPath(m), creator = profile(m.created_by);
   const ov = openModal(`
     <div class="ms-dr">
       <div class="ms-dr-head"><span class="ms-ic big">${icon("flag")}</span><div class="grow"><h2>${esc(m.title)}</h2>
-        <div class="meta">${tx("أنشأها {name}", { name: esc(creator?.full_name || "—") })}${o ? ` · <a href="#/okrs" class="okr-chip">${icon("target", "sm")}<bdi>${esc(o.title)}</bdi>${Number(m.weight) ? ` · ${tx("وزنها {w}%", { w: Number(m.weight) })}` : ""}</a>` : ""}</div></div>
+        <div class="meta">${tx("أنشأها {name}", { name: esc(creator?.full_name || "—") })}${o && Number(m.weight) ? ` · ${tx("وزنها {w}%", { w: Number(m.weight) })}` : ""}</div>${o ? planCrumbHtml(m) : ""}</div>
         ${manage ? `<button class="btn sm" id="ms-edit">${icon("edit", "sm")}${tx("تعديل")}</button><button class="btn sm ghost danger-text" id="ms-del" aria-label="${tx("حذف")}">${icon("trash", "sm")}</button>` : ""}</div>
       ${m.description ? `<p class="ms-desc">${esc(m.description)}</p>` : ""}
       <div class="ms-sum">${ring(pct, "var(--brand)")}<div class="grow">
@@ -3405,8 +3451,8 @@ function linkTasksDialog(m, after) {
 }
 function openMsModal(m = null, preset = {}) {
   const edit = !!m, me = state.me.id;
-  const okrs = (state.okrs || []).filter((o) => o.members.includes(me) || canManageOkr(o));
-  const sel = m ? m.okr_id : preset.okr || "";
+  const okrs = (state.okrs || []).filter((o) => (o.members.includes(me) || canManageOkr(o)) && okrDl(o).length);
+  const sel = m ? m.deliverable_id || "" : preset.deliv || "";
   const canPick = assignableIds().length > 1;
   const members = m ? m.members : preset.members || [me];
   const ov = openModal(`
@@ -3416,9 +3462,9 @@ function openMsModal(m = null, preset = {}) {
       <label class="field"><span>${tx("التفاصيل")}</span><textarea class="input" name="description" rows="2">${esc(m?.description || "")}</textarea></label>
       <div class="row2">
         <label class="field"><span>${tx("الموعد النهائي")}</span><input class="input" type="date" name="due_date" value="${m?.due_date || ""}"></label>
-        <label class="field"><span>${tx("الهدف")}</span><select class="input" name="okr_id"><option value="">${tx("من غير هدف")}</option>${okrs.map((o) => `<option value="${o.id}" ${o.id === sel ? "selected" : ""}>${esc(o.title)}</option>`).join("")}</select></label>
+        <label class="field"><span>${tx("تبع أنهي مُخرج؟")}</span><select class="input" name="deliverable_id"><option value="">${tx("من غير هدف")}</option>${okrs.map((o) => `<optgroup label="${esc(o.title)}${okrQuarter(o) ? ` · ${qLabel(okrQuarter(o))}` : ""}">${okrDl(o).map((d) => `<option value="${d.id}" ${d.id === sel ? "selected" : ""}>${esc(d.title)}</option>`).join("")}</optgroup>`).join("")}</select></label>
       </div>
-      <p class="hint ms-w-hint">${tx("وزن الهدف المرحلي جوه الهدف بيحدده المدير من صفحة الأهداف.")}</p>
+      <p class="hint ms-w-hint">${tx("وزن الهدف المرحلي جوه المُخرج بيحدده المدير من صفحة الأهداف. المهام اللي بتتعمل جوه الهدف المرحلي بتنزل الباك لوج.")}</p>
       ${canPick ? `<div class="field"><span>${tx("لمين؟")}</span>${peoplePicker(members, [...new Set([...assignableIds(), ...members])])}</div>` : ""}
       <p class="err" id="msf-err"></p>
       <div class="modal-foot"><button type="button" class="btn ghost" data-close>${tx("إلغاء")}</button><span class="spacer"></span><button class="btn primary" type="submit">${icon("check", "sm")}${edit ? tx("حفظ") : tx("إضافة")}</button></div>
@@ -3432,7 +3478,8 @@ function openMsModal(m = null, preset = {}) {
     const who = canPick ? f.getAll("assignee") : [me];
     if (!title) return err("اكتب اسم الهدف المرحلي");
     if (!who.length) return err("اختار شخص واحد على الأقل");
-    const row = { title, description: String(f.get("description") || "").trim() || null, due_date: f.get("due_date") || null, okr_id: f.get("okr_id") || null };
+    const row = { title, description: String(f.get("description") || "").trim() || null, due_date: f.get("due_date") || null, deliverable_id: f.get("deliverable_id") || null };
+    if (!row.deliverable_id) row.okr_id = null;
     const btn = e.submitter; btn.disabled = true;
     try {
       let id = m?.id;
@@ -3453,7 +3500,10 @@ function openMsModal(m = null, preset = {}) {
 function renderOkrs() {
   if (plansGate()) return;
   const me = state.me.id;
-  const all = state.okrs;
+  const qs = [...new Set(state.okrs.map((o) => okrQuarter(o)).filter(Boolean).map(qLabel))].sort((a, b) => b.slice(3).localeCompare(a.slice(3)) || b.localeCompare(a));
+  if (state.okrQ === undefined) { const cq = qLabel(currentQuarter()); state.okrQ = qs.includes(cq) ? cq : ""; }
+  const inQ = (o) => !state.okrQ || (okrQuarter(o) && qLabel(okrQuarter(o)) === state.okrQ);
+  const all = state.okrs.filter(inQ);
   const mine = all.filter((o) => o.members.includes(me));
   const team = all.filter((o) => !o.members.includes(me) && canManageOkr(o));
   const mgr = canCreateOkr();
@@ -3461,60 +3511,75 @@ function renderOkrs() {
   const list = state.okrTab === "team" ? team : mine;
   $("#view").innerHTML = `
     <div class="page-head">
-      <div><h1>${tx("الأهداف")}</h1><p>${tx("الأهداف ونتايجها، ومعاها الأهداف المرحلية اللي بتوصّل ليها")}</p></div>
-      ${mgr ? `<button class="btn primary" id="new-okr">${icon("plus")}${tx("هدف جديد")}</button>` : ""}
+      <div><h1>${tx("الأهداف")}</h1><p>${tx("كل هدف ربع سنوي، تحته مُخرجات، وتحت كل مُخرج أهدافه المرحلية ومهامها")}</p></div>
+      <div class="head-tools">
+        <select class="input sm" id="okr-q" aria-label="${tx("الربع")}"><option value="">${tx("كل الأرباع")}</option>${qs.map((q) => `<option ${q === state.okrQ ? "selected" : ""}>${q}</option>`).join("")}</select>
+        ${mgr ? `<button class="btn primary" id="new-okr">${icon("plus")}${tx("هدف جديد")}</button>` : ""}
+      </div>
     </div>
     ${mgr || team.length ? planTabs("okrTab", [["mine", tx("أهدافي"), mine.length], ["team", tx("أهداف فريقي"), team.length]]) : ""}
     ${list.length ? `<div class="okr-list ${state.animate ? "stagger" : ""}">${list.map((o, i) => okrCard(o, i)).join("")}</div>`
-      : `<div class="empty"><div class="ill">${icon("target")}</div><b>${state.okrTab === "team" ? tx("مفيش أهداف لفريقك لسه") : tx("مفيش أهداف ليك لسه")}</b>${mgr ? tx("اضغط «هدف جديد» وحدّد النتيجة المستهدفة والأهداف المرحلية وأوزانها.") : tx("مديرك هو اللي بيحدد أهدافك.")}</div>`}`;
+      : `<div class="empty"><div class="ill">${icon("target")}</div><b>${state.okrTab === "team" ? tx("مفيش أهداف لفريقك لسه") : tx("مفيش أهداف ليك لسه")}</b>${mgr ? tx("اضغط «هدف جديد» وقسّمه لمُخرجات وأهداف مرحلية.") : tx("مديرك هو اللي بيحدد أهدافك.")}</div>`}`;
+  $("#okr-q").onchange = (e) => { state.okrQ = e.target.value; state.animate = true; route(); };
   const n = $("#new-okr"); if (n) n.onclick = () => openOkrModal();
   $$("[data-ptab]").forEach((b) => b.onclick = () => { state.okrTab = b.dataset.ptab; state.animate = true; route(); });
   $$("[data-okr-edit]").forEach((b) => b.onclick = () => openOkrModal(okrById(b.dataset.okrEdit)));
   $$("[data-okr-del]").forEach((b) => b.onclick = () => deleteOkr(okrById(b.dataset.okrDel)));
   $$("[data-kr]").forEach((b) => b.onclick = () => updateKr(okrById(b.dataset.kr)));
-  $$("[data-okr-ms]").forEach((b) => b.onclick = () => openMsModal(null, { okr: b.dataset.okrMs, members: okrById(b.dataset.okrMs)?.members.filter((u) => assignableIds().includes(u)) }));
+  $$("[data-dl-ms]").forEach((b) => b.onclick = () => { const d = dlById(b.dataset.dlMs), o = d && okrById(d.okr_id); openMsModal(null, { deliv: d?.id, members: o?.members.filter((u) => assignableIds().includes(u)) }); });
   $$("[data-weights]").forEach((b) => b.onclick = () => openOkrModal(okrById(b.dataset.weights)));
   $$("[data-ms]").forEach((r) => { r.onclick = () => openMilestone(r.dataset.ms); r.onkeydown = (e) => { if (e.key === "Enter") openMilestone(r.dataset.ms); }; });
 }
+const hasKr = (o) => !!(o.kr_label || Number(o.kr_target));
 function okrCard(o, i = 0) {
-  const ms = okrMs(o).sort((a, b) => (Number(b.weight) || 0) - (Number(a.weight) || 0));
   const pct = okrProgress(o), manage = canManageOkr(o), me = state.me.id;
-  const wsum = weightSum(ms), ppl = o.members.map(profile).filter(Boolean);
-  const period = o.start_date || o.end_date ? `${o.start_date ? fmtDate(o.start_date) : "…"} – ${o.end_date ? fmtDate(o.end_date) : "…"}` : "";
+  const dls = okrDl(o), loose = okrMs(o).filter((m) => !m.deliverable_id || !dlById(m.deliverable_id));
+  const ppl = o.members.map(profile).filter(Boolean), q = okrQuarter(o);
+  const period = q ? qLabel(q) : o.start_date || o.end_date ? `${o.start_date ? fmtDate(o.start_date) : "…"} – ${o.end_date ? fmtDate(o.end_date) : "…"}` : "";
   const ends = o.end_date ? daysUntil(o.end_date) : null;
+  const wBad = (dls.length && weightSum(dls) !== 100) || dls.some((d) => dlMs(d).length && weightSum(dlMs(d)) !== 100);
+  const msRow = (m) => { const p = msProgress(m), c = msCounts(m); return `
+    <div class="okr-ms-row" data-ms="${m.id}" role="button" tabindex="0">
+      <span class="w-badge" title="${tx("الوزن جوه المُخرج")}">${Number(m.weight) || 0}%</span>
+      <span class="grow"><b>${icon("flag", "sm")}${esc(m.title)}</b><small>${tx("{d} من {n} مهمة", { d: c.done, n: c.total })} · ${msDue(m, p)}</small></span>
+      ${pbar(p)}
+    </div>`; };
   return `<article class="okr-card" style="--i:${Math.min(i, 12)}">
     <header class="okr-head">
       ${ring(pct, "var(--brand)")}
       <div class="grow">
-        <span class="okr-kicker">${icon("target", "sm")}${tx("هدف")}${period ? ` · ${period}` : ""}${ends != null && pct < 100 ? ends < 0 ? ` · <b class="bad">${tx("الفترة خلصت")}</b>` : ends <= 14 ? ` · <b class="warn">${tx("فاضل {n} يوم", { n: ends })}</b>` : "" : ""}</span>
+        <span class="okr-kicker">${icon("target", "sm")}${tx("هدف")}${period ? ` · <b class="q-pill">${period}</b>` : ""}${ends != null && pct < 100 ? ends < 0 ? ` · <b class="bad">${tx("الفترة خلصت")}</b>` : ends <= 14 ? ` · <b class="warn">${tx("فاضل {n} يوم", { n: ends })}</b>` : "" : ""}</span>
         <h3>${esc(o.title)}</h3>
         ${o.description ? `<p class="ms-desc">${esc(o.description)}</p>` : ""}
         <div class="okr-people">${ppl.map((p) => `<span class="ms-person">${avatar(p, "sm")}${esc(p.full_name)}</span>`).join("")}</div>
       </div>
       ${manage ? `<div class="okr-tools"><button class="btn sm" data-okr-edit="${o.id}">${icon("edit", "sm")}${tx("تعديل")}</button><button class="btn sm ghost danger-text" data-okr-del="${o.id}" aria-label="${tx("حذف")}">${icon("trash", "sm")}</button></div>` : ""}
     </header>
-    ${o.kr_label || Number(o.kr_target) ? `<div class="kr">
+    ${hasKr(o) ? `<div class="kr">
       <div class="kr-top"><span class="kr-label">${tx("النتيجة المستهدفة")}: <b>${esc(o.kr_label || "")}</b></span>
         <span class="kr-num"><b dir="ltr">${fmtNum(o.kr_current)}</b> / <span dir="ltr">${fmtNum(o.kr_target)}</span> ${esc(o.kr_unit || "")}</span>
         ${manage || o.members.includes(me) ? `<button class="btn sm ghost" data-kr="${o.id}">${icon("edit", "sm")}${tx("تحديث الرقم")}</button>` : ""}</div>
       ${pbar(krPct(o), "kr-bar")}
     </div>` : ""}
-    <div class="okr-ms">
-      <div class="okr-ms-head"><h4>${icon("flag", "sm")}${tx("الأهداف المرحلية")}</h4>
-        ${ms.length && wsum !== 100 ? `<span class="w-warn">${icon("alert", "sm")}${tx("مجموع الأوزان {w}% مش 100%", { w: wsum })}${manage ? ` <button class="linkish" data-weights="${o.id}">${tx("ظبط الأوزان")}</button>` : ""}</span>` : ""}
-        <span class="grow"></span>
-        ${manage || o.members.includes(me) ? `<button class="btn sm" data-okr-ms="${o.id}">${icon("plus", "sm")}${tx("هدف مرحلي")}</button>` : ""}</div>
-      ${ms.length ? ms.map((m) => { const p = msProgress(m), c = msCounts(m); return `
-        <div class="okr-ms-row" data-ms="${m.id}" role="button" tabindex="0">
-          <span class="w-badge" title="${tx("الوزن")}">${Number(m.weight) || 0}%</span>
-          <span class="grow"><b>${esc(m.title)}</b><small>${tx("{d} من {n} مهمة", { d: c.done, n: c.total })} · ${msDue(m, p)}</small></span>
-          ${pbar(p)}
-          <span class="contrib" title="${tx("نصيبه من الهدف")}">+${Math.round((Number(m.weight) || 0) * p / 100)}%</span>
-        </div>`; }).join("") : `<p class="muted ms-none">${tx("مفيش أهداف مرحلية لسه.")}</p>`}
+    ${wBad ? `<p class="w-warn">${icon("alert", "sm")}${tx("الأوزان مش مقفولة على 100%")}${manage ? ` <button class="linkish" data-weights="${o.id}">${tx("ظبط الأوزان")}</button>` : ""}</p>` : ""}
+    <div class="dl-list">
+      ${dls.length ? dls.map((d) => { const dp = dlProgress(d), ms = dlMs(d).sort((a, b) => (Number(b.weight) || 0) - (Number(a.weight) || 0)); return `
+        <section class="dl-block">
+          <div class="dl-head">
+            <span class="w-badge dl" title="${tx("الوزن جوه الهدف")}">${Number(d.weight) || 0}%</span>
+            <span class="grow"><b>${icon("box", "sm")}${esc(d.title)}</b><small>${tx("مُخرج")} · ${tx("{n} هدف مرحلي", { n: ms.length })}</small></span>
+            ${pbar(dp)}
+            <span class="contrib" title="${tx("نصيبه من الهدف")}">+${Math.round((Number(d.weight) || 0) * dp / 100)}%</span>
+            ${manage || o.members.includes(me) ? `<button class="btn sm ghost" data-dl-ms="${d.id}" title="${tx("هدف مرحلي")}">${icon("plus", "sm")}<span class="hide-sm">${tx("هدف مرحلي")}</span></button>` : ""}
+          </div>
+          ${ms.length ? `<div class="dl-ms">${ms.map(msRow).join("")}</div>` : `<p class="muted ms-none">${tx("مفيش أهداف مرحلية في المُخرج ده لسه.")}</p>`}
+        </section>`; }).join("") : `<p class="muted ms-none">${tx("مفيش مُخرجات لسه.")}${manage ? ` <button class="linkish" data-weights="${o.id}">${tx("ضيف مُخرجات")}</button>` : ""}</p>`}
+      ${loose.length ? `<section class="dl-block loose"><div class="dl-head"><span class="grow"><b>${tx("أهداف مرحلية من غير مُخرج")}</b></span></div><div class="dl-ms">${loose.map(msRow).join("")}</div></section>` : ""}
     </div>
   </article>`;
 }
 const fmtNum = (n) => Number(n || 0).toLocaleString(LOCALE(), { maximumFractionDigits: 2 });
+const krPct = (o) => Number(o.kr_target) > 0 ? Math.min(100, Math.round(Number(o.kr_current) / Number(o.kr_target) * 100)) : 0;
 async function updateKr(o) {
   if (!o) return;
   const v = await promptDialog({ title: tx("تحديث النتيجة المستهدفة"), label: `${o.kr_label || tx("النتيجة المستهدفة")}${o.kr_target ? ` (${tx("المستهدف {n}", { n: fmtNum(o.kr_target) })})` : ""}`, value: String(Number(o.kr_current) || 0), ok: tx("حفظ"), max: 20 });
@@ -3526,76 +3591,127 @@ async function updateKr(o) {
   o.kr_current = num; state.animate = false; route(); toast(tx("اتحدّث"));
 }
 async function deleteOkr(o) {
-  if (!o || !(await confirmDialog({ title: tx("تحذف الهدف «{t}»؟", { t: o.title }), body: tx("الأهداف المرحلية ومهامها هيفضلوا موجودين، بس هيتفكّوا من الهدف."), ok: tx("احذف") }))) return;
+  if (!o || !(await confirmDialog({ title: tx("تحذف الهدف «{t}»؟", { t: o.title }), body: tx("المُخرجات هتتمسح، والأهداف المرحلية ومهامها هيفضلوا موجودين بس هيتفكّوا من الهدف."), ok: tx("احذف") }))) return;
   const { error } = await sb.from("okrs").delete().eq("id", o.id);
   if (error) return toast(friendly(error), true);
   await loadPlans(); state.animate = false; route(); toast(tx("اتحذف"));
 }
+// split 100 into n shares that add up exactly
+const evenShares = (n) => { if (!n) return []; const base = Math.floor(10000 / n) / 100; const out = Array(n).fill(base); out[n - 1] = Math.round((100 - base * (n - 1)) * 100) / 100; return out; };
 function openOkrModal(o = null) {
   const edit = !!o, me = state.me.id;
   const pickable = assignableIds();
-  const existing = edit ? okrMs(o) : [];
-  let rows = existing.map((m) => ({ id: m.id, title: m.title, weight: Number(m.weight) || 0, due: m.due_date || "" }));
-  if (!rows.length) rows = [{ title: "", weight: 100, due: "" }];
+  const oldDl = edit ? okrDl(o) : [], oldMs = edit ? okrMs(o).filter((m) => m.deliverable_id) : [];
+  // the plan being edited: deliverables, each with its milestones
+  let plan = oldDl.map((d) => ({ id: d.id, title: d.title, weight: Number(d.weight) || 0, ms: dlMs(d).map((m) => ({ id: m.id, title: m.title, weight: Number(m.weight) || 0, due: m.due_date || "" })) }));
+  if (!plan.length) plan = [{ title: "", weight: 100, ms: [] }];
+  const q0 = (edit && okrQuarter(o)) || (edit && o.start_date ? quarterOfDate(o.start_date) : currentQuarter());
+  const years = [...new Set([q0.y, currentQuarter().y - 1, currentQuarter().y, currentQuarter().y + 1])].sort();
+  const krOn = edit ? hasKr(o) : false;
   const ov = openModal(`
     <h2>${edit ? tx("تعديل الهدف") : tx("هدف جديد")}</h2>
     <form id="okf">
       <label class="field"><span>${tx("الهدف (Objective)")}</span><input class="input" name="title" maxlength="200" required value="${esc(o?.title || "")}" placeholder="${tx("مثلًا: نكبّر استخدام تطبيق الصيدليات")}"></label>
       <label class="field"><span>${tx("التفاصيل")}</span><textarea class="input" name="description" rows="2">${esc(o?.description || "")}</textarea></label>
-      <div class="row2">
-        <label class="field"><span>${tx("من")}</span><input class="input" type="date" name="start_date" value="${o?.start_date || ""}"></label>
-        <label class="field"><span>${tx("إلى")}</span><input class="input" type="date" name="end_date" value="${o?.end_date || ""}"></label>
+      <div class="field"><span>${tx("الربع")}</span>
+        <div class="q-pick">
+          <div class="seg seg-sm" role="radiogroup" aria-label="${tx("الربع")}">${[1, 2, 3, 4].map((q) => `<label><input type="radio" name="q" value="${q}" ${q === q0.q ? "checked" : ""}><span>Q${q}</span></label>`).join("")}</div>
+          <select class="input sm" name="y" aria-label="${tx("السنة")}">${years.map((y) => `<option ${y === q0.y ? "selected" : ""}>${y}</option>`).join("")}</select>
+          <small class="muted" id="q-range"></small>
+        </div>
       </div>
-      <fieldset class="kr-set"><legend>${tx("النتيجة المستهدفة")}</legend>
+      <label class="switch-row"><input type="checkbox" id="kr-on" ${krOn ? "checked" : ""}><span class="switch"></span><span>${tx("نتيجة مستهدفة برقم (اختياري)")}</span></label>
+      <fieldset class="kr-set" id="kr-set" ${krOn ? "" : "hidden"}><legend>${tx("النتيجة المستهدفة")}</legend>
         <div class="row4 kr-row">
           <label class="field kr-l"><span>${tx("بيتقاس بإيه؟")}</span><input class="input" name="kr_label" maxlength="120" value="${esc(o?.kr_label || "")}" placeholder="${tx("مثلًا: عدد التحميلات")}"></label>
-          <label class="field"><span>${tx("المستهدف")}</span><input class="input" type="number" min="0" step="any" name="kr_target" value="${o ? Number(o.kr_target) : ""}" dir="ltr"></label>
+          <label class="field"><span>${tx("المستهدف")}</span><input class="input" type="number" min="0" step="any" name="kr_target" value="${o && Number(o.kr_target) ? Number(o.kr_target) : ""}" dir="ltr"></label>
           <label class="field"><span>${tx("المحقق")}</span><input class="input" type="number" min="0" step="any" name="kr_current" value="${o ? Number(o.kr_current) : 0}" dir="ltr"></label>
           <label class="field"><span>${tx("الوحدة")}</span><input class="input" name="kr_unit" maxlength="30" value="${esc(o?.kr_unit || "")}" placeholder="${tx("تحميل")}"></label>
         </div>
       </fieldset>
       <div class="field"><span>${tx("لمين؟")}</span>${peoplePicker(o ? o.members : [], [...new Set([...pickable.filter((u) => u !== me || state.me.is_admin), ...(o ? o.members : [])])])}</div>
-      <fieldset class="okr-ms-set"><legend>${tx("الأهداف المرحلية")} <em class="hint-inline">${tx("الأوزان لازم مجموعها يبقى 100%")}</em></legend>
-        <div id="okr-rows"></div>
-        <div class="okr-rows-foot"><button type="button" class="btn sm" id="add-row">${icon("plus", "sm")}${tx("هدف مرحلي")}</button><span class="grow"></span><span class="w-total" id="w-total"></span><button type="button" class="linkish" id="w-even">${tx("وزّعها بالتساوي")}</button></div>
+      <fieldset class="okr-ms-set"><legend>${tx("المُخرجات والأهداف المرحلية")} <em class="hint-inline">${tx("أوزان المُخرجات مجموعها 100%، وأوزان الأهداف المرحلية جوه كل مُخرج مجموعها 100%")}</em></legend>
+        <div id="dl-rows"></div>
+        <div class="okr-rows-foot"><button type="button" class="btn sm" id="add-dl">${icon("plus", "sm")}${tx("مُخرج")}</button><span class="grow"></span><span class="w-total" id="w-total"></span><button type="button" class="linkish" id="w-even">${tx("وزّع المُخرجات بالتساوي")}</button></div>
       </fieldset>
       <p class="err" id="okf-err"></p>
       <div class="modal-foot"><button type="button" class="btn ghost" data-close>${tx("إلغاء")}</button><span class="spacer"></span><button class="btn primary" type="submit">${icon("check", "sm")}${edit ? tx("حفظ") : tx("إنشاء الهدف")}</button></div>
     </form>`, { label: tx("الهدف"), wide: true });
   wirePeopleSearch(ov);
-  const box = $("#okr-rows", ov);
+  const qRange = () => { const f = new FormData($("#okf", ov)); const r = quarterRange(Number(f.get("y")), Number(f.get("q"))); $("#q-range", ov).textContent = `${fmtDate(r.start)} – ${fmtDate(r.end)}`; return r; };
+  qRange();
+  $$("[name=q], [name=y]", ov).forEach((el) => el.onchange = qRange);
+  $("#kr-on", ov).onchange = (e) => { $("#kr-set", ov).hidden = !e.target.checked; };
+  const box = $("#dl-rows", ov);
+  const live = () => plan.filter((d) => d.title.trim());
+  const sum = (list) => Math.round(list.reduce((a, x) => a + (Number(x.weight) || 0), 0) * 100) / 100;
   const sync = () => {
-    $$(".okr-row", box).forEach((r, i) => { rows[i].title = $("[data-k=title]", r).value; rows[i].weight = Number($("[data-k=weight]", r).value) || 0; rows[i].due = $("[data-k=due]", r).value; });
+    $$(".dl-row", box).forEach((r) => {
+      const d = plan[Number(r.dataset.i)];
+      d.title = $("[data-k=title]", r).value; d.weight = Number($("[data-k=weight]", r).value) || 0;
+      $$(".okr-row", r).forEach((mr) => { const m = d.ms[Number(mr.dataset.j)]; m.title = $("[data-k=title]", mr).value; m.weight = Number($("[data-k=weight]", mr).value) || 0; m.due = $("[data-k=due]", mr).value; });
+    });
   };
-  const total = () => { const t = Math.round(rows.filter((r) => r.title.trim()).reduce((a, r) => a + r.weight, 0) * 100) / 100; const el = $("#w-total", ov); el.textContent = tx("المجموع: {w}%", { w: t }); el.classList.toggle("bad", rows.some((r) => r.title.trim()) && t !== 100); el.classList.toggle("ok", t === 100); return t; };
+  const totals = () => {
+    const t = sum(live()), el = $("#w-total", ov);
+    el.textContent = tx("مجموع المُخرجات: {w}%", { w: t }); el.classList.toggle("bad", live().length > 0 && t !== 100); el.classList.toggle("ok", t === 100);
+    $$(".dl-row", box).forEach((r) => {
+      const d = plan[Number(r.dataset.i)], ms = d.ms.filter((m) => m.title.trim()), mt = sum(ms), lab = $(".ms-total", r);
+      lab.textContent = ms.length ? tx("مجموع الأهداف المرحلية: {w}%", { w: mt }) : "";
+      lab.classList.toggle("bad", ms.length > 0 && mt !== 100); lab.classList.toggle("ok", ms.length > 0 && mt === 100);
+    });
+    return t;
+  };
   const paint = () => {
-    box.innerHTML = rows.map((r, i) => `<div class="okr-row" data-i="${i}">
-      <input class="input" data-k="title" maxlength="200" placeholder="${tx("اسم الهدف المرحلي")}" value="${esc(r.title)}" aria-label="${tx("اسم الهدف المرحلي")}">
-      <span class="w-in"><input class="input" data-k="weight" type="number" min="0" max="100" step="any" value="${r.weight}" dir="ltr" aria-label="${tx("الوزن")}"><b>%</b></span>
-      <input class="input" data-k="due" type="date" value="${r.due}" aria-label="${tx("الموعد النهائي")}">
-      <button type="button" class="icon-btn sm" data-rm="${i}" aria-label="${tx("شيل")}">${icon("close", "sm")}</button>
+    box.innerHTML = plan.map((d, i) => `<div class="dl-row" data-i="${i}">
+      <div class="dl-row-top">
+        <span class="dl-ico">${icon("box", "sm")}</span>
+        <input class="input" data-k="title" maxlength="200" placeholder="${tx("اسم المُخرج — مثلًا: صفحة تسجيل جديدة")}" value="${esc(d.title)}" aria-label="${tx("اسم المُخرج")}">
+        <span class="w-in"><input class="input" data-k="weight" type="number" min="0" max="100" step="any" value="${d.weight}" dir="ltr" aria-label="${tx("وزن المُخرج")}"><b>%</b></span>
+        <button type="button" class="icon-btn sm" data-rm-dl="${i}" aria-label="${tx("شيل المُخرج")}">${icon("close", "sm")}</button>
+      </div>
+      <div class="dl-row-ms">
+        ${d.ms.map((m, j) => `<div class="okr-row" data-j="${j}">
+          <span class="ms-ico">${icon("flag", "sm")}</span>
+          <input class="input" data-k="title" maxlength="200" placeholder="${tx("اسم الهدف المرحلي")}" value="${esc(m.title)}" aria-label="${tx("اسم الهدف المرحلي")}">
+          <span class="w-in"><input class="input" data-k="weight" type="number" min="0" max="100" step="any" value="${m.weight}" dir="ltr" aria-label="${tx("الوزن")}"><b>%</b></span>
+          <input class="input" data-k="due" type="date" value="${m.due}" aria-label="${tx("الموعد النهائي")}">
+          <button type="button" class="icon-btn sm" data-rm-ms="${i}:${j}" aria-label="${tx("شيل")}">${icon("close", "sm")}</button>
+        </div>`).join("")}
+        <div class="dl-row-foot"><button type="button" class="linkish" data-add-ms="${i}">${icon("plus", "sm")}${tx("هدف مرحلي")}</button>${d.ms.length > 1 ? `<button type="button" class="linkish" data-even-ms="${i}">${tx("بالتساوي")}</button>` : ""}<span class="grow"></span><span class="w-total ms-total"></span></div>
+      </div>
     </div>`).join("");
-    total();
+    totals();
   };
   paint();
-  box.addEventListener("input", () => { sync(); total(); });
-  box.addEventListener("click", (e) => { const b = e.target.closest("[data-rm]"); if (!b) return; sync(); rows.splice(Number(b.dataset.rm), 1); paint(); });
-  $("#add-row", ov).onclick = () => { sync(); rows.push({ title: "", weight: Math.max(0, 100 - total()), due: "" }); paint(); $$(".okr-row [data-k=title]", box).pop()?.focus(); };
-  $("#w-even", ov).onclick = () => { sync(); const live = rows.filter((r) => r.title.trim() || rows.length === 1); const n = live.length || rows.length; const base = Math.floor(100 / n * 100) / 100; rows.forEach((r) => r.weight = base); rows[rows.length - 1].weight = Math.round((100 - base * (n - 1)) * 100) / 100; paint(); };
+  box.addEventListener("input", () => { sync(); totals(); });
+  box.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-rm-dl],[data-rm-ms],[data-add-ms],[data-even-ms]"); if (!t) return;
+    sync();
+    if (t.dataset.rmDl != null) plan.splice(Number(t.dataset.rmDl), 1);
+    else if (t.dataset.rmMs != null) { const [i, j] = t.dataset.rmMs.split(":").map(Number); plan[i].ms.splice(j, 1); }
+    else if (t.dataset.addMs != null) { const d = plan[Number(t.dataset.addMs)]; d.ms.push({ title: "", weight: 0, due: "" }); evenShares(d.ms.length).forEach((w, k) => d.ms[k].weight = w); }
+    else { const d = plan[Number(t.dataset.evenMs)]; evenShares(d.ms.length).forEach((w, k) => d.ms[k].weight = w); }
+    paint();
+    if (t.dataset.addMs != null) $$(`.dl-row[data-i="${t.dataset.addMs}"] .okr-row [data-k=title]`, box).pop()?.focus();
+  });
+  $("#add-dl", ov).onclick = () => { sync(); plan.push({ title: "", weight: 0, ms: [] }); evenShares(plan.length).forEach((w, k) => plan[k].weight = w); paint(); $$(".dl-row-top [data-k=title]", box).pop()?.focus(); };
+  $("#w-even", ov).onclick = () => { sync(); evenShares(plan.length).forEach((w, k) => plan[k].weight = w); paint(); };
   $("[data-close]", ov).onclick = closeModal;
   $("#okf", ov).onsubmit = async (e) => {
     e.preventDefault(); sync();
-    const f = new FormData(e.target), err = (x) => { $("#okf-err", ov).textContent = tx(x); };
+    const f = new FormData(e.target), err = (x) => { $("#okf-err", ov).textContent = x; };
     const title = String(f.get("title") || "").trim(), who = f.getAll("assignee");
-    const live = rows.filter((r) => r.title.trim());
-    if (!title) return err("اكتب الهدف");
-    if (!who.length) return err("اختار شخص واحد على الأقل");
-    if (live.length && total() !== 100) return err("مجموع أوزان الأهداف المرحلية لازم يبقى 100%");
-    const sd = f.get("start_date") || null, ed = f.get("end_date") || null;
-    if (sd && ed && ed < sd) return err("تاريخ النهاية قبل البداية");
-    const row = { title, description: String(f.get("description") || "").trim() || null, start_date: sd, end_date: ed,
-      kr_label: String(f.get("kr_label") || "").trim(), kr_unit: String(f.get("kr_unit") || "").trim(),
-      kr_target: Number(f.get("kr_target")) || 0, kr_current: Number(f.get("kr_current")) || 0 };
+    const dls = live().map((d) => ({ ...d, ms: d.ms.filter((m) => m.title.trim()) }));
+    if (!title) return err(tx("اكتب الهدف"));
+    if (!who.length) return err(tx("اختار شخص واحد على الأقل"));
+    if (dls.length && sum(dls) !== 100) return err(tx("مجموع أوزان المُخرجات لازم يبقى 100%"));
+    const badDl = dls.find((d) => d.ms.length && sum(d.ms) !== 100);
+    if (badDl) return err(tx("مجموع أوزان الأهداف المرحلية في «{t}» لازم يبقى 100%", { t: badDl.title.trim() }));
+    const r = qRange(), kr = $("#kr-on", ov).checked;
+    const row = { title, description: String(f.get("description") || "").trim() || null, start_date: r.start, end_date: r.end,
+      kr_label: kr ? String(f.get("kr_label") || "").trim() : "", kr_unit: kr ? String(f.get("kr_unit") || "").trim() : "",
+      kr_target: kr ? Number(f.get("kr_target")) || 0 : 0, kr_current: kr ? Number(f.get("kr_current")) || 0 : 0 };
     const btn = e.submitter; btn.disabled = true;
     try {
       let id = o?.id;
@@ -3605,21 +3721,31 @@ function openOkrModal(o = null) {
       const add = [...after].filter((u) => !before.has(u)), rem = [...before].filter((u) => !after.has(u));
       if (add.length) { const { error } = await sb.from("okr_members").insert(add.map((u) => ({ okr_id: id, user_id: u }))); if (error) throw error; }
       if (rem.length) { const { error } = await sb.from("okr_members").delete().eq("okr_id", id).in("user_id", rem); if (error) throw error; }
-      // milestones: update kept ones, create new ones (for the OKR's people), unlink removed ones
-      const weights = {};
-      for (const r of live) {
-        const mrow = { title: r.title.trim(), due_date: r.due || null, okr_id: id, weight: r.weight };
-        if (r.id) { const { error } = await sb.from("milestones").update(mrow).eq("id", r.id); if (error) throw error; weights[r.id] = r.weight; }
-        else {
-          const { data, error } = await sb.from("milestones").insert({ ...mrow, created_by: me }).select().single(); if (error) throw error;
-          weights[data.id] = r.weight;
-          const { error: e2 } = await sb.from("milestone_members").insert(who.map((u) => ({ milestone_id: data.id, user_id: u }))); if (e2) throw e2;
+      // deliverables, then their milestones (new milestones go to the OKR's people)
+      const dW = {}, mW = {}, keptMs = new Set();
+      for (const [pos, d] of dls.entries()) {
+        let did = d.id;
+        const drow = { title: d.title.trim(), position: pos };
+        if (did) { const { error } = await sb.from("deliverables").update(drow).eq("id", did); if (error) throw error; }
+        else { const { data, error } = await sb.from("deliverables").insert({ ...drow, okr_id: id, weight: 0, created_by: me }).select().single(); if (error) throw error; did = data.id; }
+        dW[did] = d.weight;
+        for (const m of d.ms) {
+          const mrow = { title: m.title.trim(), due_date: m.due || null, deliverable_id: did };
+          if (m.id) { const { error } = await sb.from("milestones").update(mrow).eq("id", m.id); if (error) throw error; mW[m.id] = m.weight; keptMs.add(m.id); }
+          else {
+            const { data, error } = await sb.from("milestones").insert({ ...mrow, created_by: me }).select().single(); if (error) throw error;
+            mW[data.id] = m.weight;
+            const { error: e2 } = await sb.from("milestone_members").insert(who.map((u) => ({ milestone_id: data.id, user_id: u }))); if (e2) throw e2;
+          }
         }
       }
-      const gone = existing.filter((m) => !live.some((r) => r.id === m.id)).map((m) => m.id);
-      if (gone.length) { const { error } = await sb.from("milestones").update({ okr_id: null }).in("id", gone); if (error) throw error; }
-      if (Object.keys(weights).length) { const { error } = await sb.rpc("set_okr_weights", { p_okr: id, p_weights: weights }); if (error) throw error; }
-      await loadPlans(); closeModal(); state.okrTab = who.includes(me) ? "mine" : "team"; state.animate = false; route();
+      // removed milestones are unlinked (kept with their tasks); removed deliverables are deleted
+      const goneMs = oldMs.filter((m) => !keptMs.has(m.id)).map((m) => m.id);
+      if (goneMs.length) { const { error } = await sb.from("milestones").update({ deliverable_id: null, okr_id: null }).in("id", goneMs); if (error) throw error; }
+      const goneDl = oldDl.filter((d) => !dls.some((x) => x.id === d.id)).map((d) => d.id);
+      if (goneDl.length) { const { error } = await sb.from("deliverables").delete().in("id", goneDl); if (error) throw error; }
+      const { error: pe } = await sb.rpc("set_okr_plan", { p_okr: id, p_deliverables: dW, p_milestones: mW }); if (pe) throw pe;
+      await loadPlans(); closeModal(); state.okrTab = who.includes(me) ? "mine" : "team"; state.okrQ = qLabel(quarterOfDate(r.start)); state.animate = false; route();
       toast(edit ? tx("اتحفظ") : tx("اتعمل الهدف"));
     } catch (ex) { btn.disabled = false; err(friendly(ex)); }
   };
