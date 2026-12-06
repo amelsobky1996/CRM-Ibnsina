@@ -2932,17 +2932,6 @@ html[data-theme="dark"] .w-badge { color: #C6B0F5; }
 .hm-bar { height: 7px; border-radius: 99px; background: var(--line-2); overflow: hidden; }
 .hm-bar span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--ok), color-mix(in srgb, var(--ok) 70%, var(--brand))); animation: fill .9s var(--ease) both; transform-origin: right; }
 [dir="ltr"] .hm-bar span { transform-origin: left; }
-.wl-list { display: flex; flex-direction: column; gap: 4px; }
-.wl-row { display: grid; grid-template-columns: minmax(150px, 1.2fr) minmax(80px, 1fr) auto; gap: 14px; align-items: center; padding: 8px 10px; border-radius: 12px; cursor: pointer; transition: background .2s; }
-.wl-row:hover { background: var(--card-2); }
-.wl-bar { height: 8px; border-radius: 99px; background: var(--line-2); overflow: hidden; }
-.wl-bar span { display: block; height: 100%; border-radius: inherit; background: var(--brand); animation: fill .9s var(--ease) both; transform-origin: right; }
 [dir="ltr"] .wl-bar span { transform-origin: left; }
-.wl-bar.heavy span { background: var(--danger); }
-.wl-nums { display: flex; gap: 10px; font-size: 12px; align-items: center; white-space: nowrap; }
-.wl-nums span { display: inline-flex; gap: 3px; align-items: center; }
-.wl-nums b { font-size: 14px; }
 @media (max-width: 760px) {
-  .wl-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "person nums" "bar bar"; row-gap: 6px; }
-  .wl-row .person { grid-area: person; } .wl-row .wl-bar { grid-area: bar; } .wl-row .wl-nums { grid-area: nums; }
 }

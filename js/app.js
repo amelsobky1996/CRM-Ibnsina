@@ -3759,27 +3759,6 @@ function homeGoalsHtml() {
   </section>`;
 }
 
-function homeTeamHtml() {
-  if (!isManager()) return "";
-  const me = state.me.id, left = weekLeft();
-  const people = (state.me.is_admin ? state.profiles.filter((p) => p.id !== me) : descendants(me)).filter((p) => p.active);
-  if (!people.length) return "";
-  const rows = people.map((p) => {
-    const open = state.tasks.filter((t) => t.assignees.includes(p.id) && t.status !== "done" && t.status !== "backlog");
-    return { p, open: open.length, over: open.filter(isOverdue).length, week: open.filter((t) => t.deadline && daysUntil(t.deadline) >= 0 && daysUntil(t.deadline) <= left).length };
-  }).sort((a, b) => b.open - a.open || b.over - a.over || a.p.full_name.localeCompare(b.p.full_name, "ar"));
-  const max = Math.max(1, ...rows.map((r) => r.open));
-  const avg = rows.reduce((a, r) => a + r.open, 0) / rows.length;
-  return `<section class="lb-card hm-card">
-    <header class="hm-head"><h2>${icon("team")}<span>${tx("ضغط الشغل على فريقك")}</span></h2><small class="meta">${tx("المهام المفتوحة دلوقتي")}</small></header>
-    <div class="wl-list">${rows.map((r) => `<div class="wl-row link" data-u="${r.p.id}" tabindex="0" role="link">
-      <div class="person">${avatar(r.p, "sm")}<div><b>${esc(r.p.full_name)}</b><small>${esc(r.p.job_title || "")}</small></div></div>
-      <div class="wl-bar ${r.open > avg * 1.5 && r.open >= 4 ? "heavy" : !r.open ? "free" : ""}"><span style="width:${(r.open * 100) / max}%"></span></div>
-      <div class="wl-nums"><span title="${tx("مفتوحة")}"><b>${r.open}</b> ${tx("مفتوحة")}</span>${r.week ? `<span class="c-late">${icon("clock", "sm")}${tx("{n} الأسبوع ده", { n: r.week })}</span>` : ""}${r.over ? `<span class="c-over">${icon("flame", "sm")}${r.over}</span>` : ""}</div>
-    </div>`).join("")}</div>
-  </section>`;
-}
-
 function renderHome() {
   const me = state.me, first = me.full_name.split(" ")[0];
   const mine = state.tasks.filter((t) => t.assignees.includes(me.id));
@@ -3811,7 +3790,6 @@ function renderHome() {
       <div class="home-main">
         ${homeWeekHtml(myOpen)}
         ${homeGoalsHtml()}
-        ${homeTeamHtml()}
       </div>
       <aside class="side-col">
         ${homePointsCard()}
@@ -3820,7 +3798,6 @@ function renderHome() {
 
   $("#home-new").onclick = () => openNewTask();
   $$("[data-open]").forEach((b) => b.onclick = () => openTask(b.dataset.open));
-  $$(".wl-row[data-u]").forEach((el) => { const go = () => { location.hash = `#/tasks?user=${el.dataset.u}`; }; el.onclick = go; el.onkeydown = (e) => { if (e.key === "Enter") go(); }; });
   loadPoints(30).then((rows) => { const r = rows.find((x) => x.user_id === me.id); const b = $("#my-score b"); if (b) b.textContent = r ? r.points : "0"; }).catch(() => {});
   wirePushPrompt();
 }
