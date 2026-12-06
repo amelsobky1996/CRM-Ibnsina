@@ -1556,7 +1556,7 @@ function openNewTask(status = "todo", colId = null, opts = {}) {
       <label class="field"><span>عنوان المهمة</span><input class="input" name="title" maxlength="200" required></label>
       <label class="field mention-host"><span>التفاصيل${state.descMentions ? ` <em class="hint-inline">${tx("اكتب @ عشان تعمل منشن لحد")}</em>` : ""}</span><textarea class="input" name="description" rows="3"></textarea></label>
       <div class="row4">
-        <label class="field"><span>المشروع</span><select class="input" name="project_id">${projectOptions(state.view.project)}</select></label>
+        <label class="field"><span>المشروع</span><select class="input" name="project_id">${projectOptions(opts.milestone ? (planPath(msById(opts.milestone)).o?.project_id || state.view.project) : state.view.project)}</select></label>
         <label class="field"><span>الأولوية</span>
           <select class="input" name="priority">${Object.entries(PRIORITY).map(([k, l]) => `<option value="${k}" ${k === "medium" ? "selected" : ""}>${l}</option>`).join("")}</select></label>
         <label class="field"><span>${tx("تاريخ البداية")}</span><input class="input" type="date" name="start_date" value="${cairoToday()}"></label>
@@ -3311,7 +3311,9 @@ function msChipHtml(t) {
 function planCrumbHtml(m) {
   if (!m) return "";
   const { o, d } = planPath(m), q = o && okrQuarter(o);
+  const pj = o?.project_id && project(o.project_id);
   return `<nav class="plan-crumb" aria-label="${tx("الهدف التابعة له")}">
+    ${pj ? `${projChip(pj)}<span class="pc-sep">‹</span>` : ""}
     ${o ? `<a href="#/okrs" class="pc-okr">${icon("target", "sm")}<bdi>${esc(o.title)}</bdi>${q ? `<em>${qLabel(q)}</em>` : ""}</a><span class="pc-sep">‹</span>` : ""}
     ${d ? `<span class="pc-dl">${icon("box", "sm")}<bdi>${esc(d.title)}</bdi></span><span class="pc-sep">‹</span>` : ""}
     <a href="#/milestones" class="pc-ms" data-pc-ms="${m.id}">${icon("flag", "sm")}<bdi>${esc(m.title)}</bdi></a>
@@ -3502,7 +3504,9 @@ function renderOkrs() {
   const me = state.me.id;
   const qs = [...new Set(state.okrs.map((o) => okrQuarter(o)).filter(Boolean).map(qLabel))].sort((a, b) => b.slice(3).localeCompare(a.slice(3)) || b.localeCompare(a));
   if (state.okrQ === undefined) { const cq = qLabel(currentQuarter()); state.okrQ = qs.includes(cq) ? cq : ""; }
-  const inQ = (o) => !state.okrQ || (okrQuarter(o) && qLabel(okrQuarter(o)) === state.okrQ);
+  const pids = [...new Set(state.okrs.map((o) => o.project_id).filter((id) => id && project(id)))];
+  if (state.okrP && !pids.includes(state.okrP)) state.okrP = "";
+  const inQ = (o) => (!state.okrQ || (okrQuarter(o) && qLabel(okrQuarter(o)) === state.okrQ)) && (!state.okrP || o.project_id === state.okrP);
   const all = state.okrs.filter(inQ);
   const mine = all.filter((o) => o.members.includes(me));
   const team = all.filter((o) => !o.members.includes(me) && canManageOkr(o));
@@ -3513,6 +3517,7 @@ function renderOkrs() {
     <div class="page-head">
       <div><h1>${tx("الأهداف")}</h1><p>${tx("كل هدف ربع سنوي، تحته مُخرجات، وتحت كل مُخرج أهدافه المرحلية ومهامها")}</p></div>
       <div class="head-tools">
+        ${pids.length > 1 ? `<select class="input sm" id="okr-p" aria-label="${tx("المشروع")}"><option value="">${tx("كل المشاريع")}</option>${pids.map((id) => `<option value="${id}" ${id === state.okrP ? "selected" : ""}>${esc(project(id).name)}</option>`).join("")}</select>` : ""}
         <select class="input sm" id="okr-q" aria-label="${tx("الربع")}"><option value="">${tx("كل الأرباع")}</option>${qs.map((q) => `<option ${q === state.okrQ ? "selected" : ""}>${q}</option>`).join("")}</select>
         ${mgr ? `<button class="btn primary" id="new-okr">${icon("plus")}${tx("هدف جديد")}</button>` : ""}
       </div>
@@ -3521,6 +3526,7 @@ function renderOkrs() {
     ${list.length ? `<div class="okr-list ${state.animate ? "stagger" : ""}">${list.map((o, i) => okrCard(o, i)).join("")}</div>`
       : `<div class="empty"><div class="ill">${icon("target")}</div><b>${state.okrTab === "team" ? tx("مفيش أهداف لفريقك لسه") : tx("مفيش أهداف ليك لسه")}</b>${mgr ? tx("اضغط «هدف جديد» وقسّمه لمُخرجات وأهداف مرحلية.") : tx("مديرك هو اللي بيحدد أهدافك.")}</div>`}`;
   $("#okr-q").onchange = (e) => { state.okrQ = e.target.value; state.animate = true; route(); };
+  const op = $("#okr-p"); if (op) op.onchange = (e) => { state.okrP = e.target.value; state.animate = true; route(); };
   const n = $("#new-okr"); if (n) n.onclick = () => openOkrModal();
   $$("[data-ptab]").forEach((b) => b.onclick = () => { state.okrTab = b.dataset.ptab; state.animate = true; route(); });
   $$("[data-okr-edit]").forEach((b) => b.onclick = () => openOkrModal(okrById(b.dataset.okrEdit)));
@@ -3548,7 +3554,7 @@ function okrCard(o, i = 0) {
     <header class="okr-head">
       ${ring(pct, "var(--brand)")}
       <div class="grow">
-        <span class="okr-kicker">${icon("target", "sm")}${tx("هدف")}${period ? ` · <b class="q-pill">${period}</b>` : ""}${ends != null && pct < 100 ? ends < 0 ? ` · <b class="bad">${tx("الفترة خلصت")}</b>` : ends <= 14 ? ` · <b class="warn">${tx("فاضل {n} يوم", { n: ends })}</b>` : "" : ""}</span>
+        <span class="okr-kicker">${icon("target", "sm")}${tx("هدف")}${period ? ` · <b class="q-pill">${period}</b>` : ""}${o.project_id && project(o.project_id) ? ` · ${projChip(project(o.project_id))}` : ""}${ends != null && pct < 100 ? ends < 0 ? ` · <b class="bad">${tx("الفترة خلصت")}</b>` : ends <= 14 ? ` · <b class="warn">${tx("فاضل {n} يوم", { n: ends })}</b>` : "" : ""}</span>
         <h3>${esc(o.title)}</h3>
         ${o.description ? `<p class="ms-desc">${esc(o.description)}</p>` : ""}
         <div class="okr-people">${ppl.map((p) => `<span class="ms-person">${avatar(p, "sm")}${esc(p.full_name)}</span>`).join("")}</div>
@@ -3613,6 +3619,7 @@ function openOkrModal(o = null) {
     <form id="okf">
       <label class="field"><span>${tx("الهدف (Objective)")}</span><input class="input" name="title" maxlength="200" required value="${esc(o?.title || "")}" placeholder="${tx("مثلًا: نكبّر استخدام تطبيق الصيدليات")}"></label>
       <label class="field"><span>${tx("التفاصيل")}</span><textarea class="input" name="description" rows="2">${esc(o?.description || "")}</textarea></label>
+      <label class="field"><span>${tx("المشروع")}</span><select class="input" name="project_id" required>${projectOptions(o?.project_id || "", { includeArchivedId: o?.project_id || null, emptyLabel: tx("اختار المشروع") }).replace('<option value="">', '<option value="" disabled ' + (o?.project_id ? "" : "selected") + ">")}</select></label>
       <div class="field"><span>${tx("الربع")}</span>
         <div class="q-pick">
           <div class="seg seg-sm" role="radiogroup" aria-label="${tx("الربع")}">${[1, 2, 3, 4].map((q) => `<label><input type="radio" name="q" value="${q}" ${q === q0.q ? "checked" : ""}><span>Q${q}</span></label>`).join("")}</div>
@@ -3709,7 +3716,9 @@ function openOkrModal(o = null) {
     const badDl = dls.find((d) => d.ms.length && sum(d.ms) !== 100);
     if (badDl) return err(tx("مجموع أوزان الأهداف المرحلية في «{t}» لازم يبقى 100%", { t: badDl.title.trim() }));
     const r = qRange(), kr = $("#kr-on", ov).checked;
-    const row = { title, description: String(f.get("description") || "").trim() || null, start_date: r.start, end_date: r.end,
+    const projectId = f.get("project_id") || null;
+    if (!projectId) return err(tx("اختار المشروع"));
+    const row = { title, project_id: projectId, description: String(f.get("description") || "").trim() || null, start_date: r.start, end_date: r.end,
       kr_label: kr ? String(f.get("kr_label") || "").trim() : "", kr_unit: kr ? String(f.get("kr_unit") || "").trim() : "",
       kr_target: kr ? Number(f.get("kr_target")) || 0 : 0, kr_current: kr ? Number(f.get("kr_current")) || 0 : 0 };
     const btn = e.submitter; btn.disabled = true;
