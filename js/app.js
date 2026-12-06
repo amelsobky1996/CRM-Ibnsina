@@ -74,6 +74,7 @@ const ICONS = {
   download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
   printer: '<path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
   trophy: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',
+  chart: '<path d="M4 20h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
@@ -955,7 +956,7 @@ function renderNav() {
   if (!$("#nav")) return;
   const r = currentRoute();
   const myOpen = state.tasks.filter((t) => t.assignees.includes(state.me.id) && t.status !== "done").length;
-  const items = [["home", "الرئيسية", "home"], ["tasks", "المهام", "tasks", myOpen], ...(state.plansReady ? [["milestones", "الأهداف المرحلية", "flag"], ["okrs", "الأهداف", "target"]] : []), ["chat", "المحادثات", "chat", "chat"], ["projects", "المشاريع", "projects"], ["weekly", "التقرير الأسبوعي", "report"], ["attendance", "الحضور والنقاط", "trophy"]];
+  const items = [["home", "الرئيسية", "home"], ["tasks", "المهام", "tasks", myOpen], ...(state.plansReady ? [["milestones", "الأهداف المرحلية", "flag"], ["okrs", "الأهداف", "target"]] : []), ["chat", "المحادثات", "chat", "chat"], ["projects", "المشاريع", "projects"], ["weekly", "التقرير الأسبوعي", "report"], ["performance", "الأداء", "chart"], ["attendance", "الحضور والنقاط", "trophy"]];
   if (isManager()) items.push(["reports", "التقارير", "report"]);
   if (isManager()) items.push(["team", "أداء الفريق", "team"]);
   items.push(["org", "الهيكل التنظيمي", "org"]);
@@ -1151,6 +1152,7 @@ function route() {
   else if (page === "attendance") renderAttendance();
   else if (page === "weekly") renderWeekly();
   else if (page === "home") renderHome();
+  else if (page === "performance") renderPerformance();
   else if (page === "reports" && isManager()) renderReports();
   else if (page === "projects") renderProjects();
   else if (page === "milestones") renderMilestones();
@@ -3624,29 +3626,158 @@ function openOkrModal(o = null) {
 }
 
 /* =====================================================================
-   Home: greeting + on-time leaderboard for everyone
+   Performance points (fair ranking) — used by the "الأداء" page and the home hero
+   finished on time = priority points (high 15 · medium 10 · low 6),
+   finished late / without a deadline = half, overdue right now = -2 each
    ===================================================================== */
+const PTS_RULES = [["check", "ok", "في ميعادها", "عالية 15 · متوسطة 10 · منخفضة 6"], ["clock", "late", "اتسلمت متأخر أو من غير ميعاد", "نص النقط"], ["flame", "over", "متأخرة دلوقتي ولسه مفتوحة", "-2 لكل مهمة"]];
 const LEVELS = [[90, "ممتاز", "ok"], [75, "جيد جدًا", "good"], [60, "جيد", "warn"], [0, "يحتاج تحسين", "bad"]];
-const scoreOf = (r) => { const den = r.on_time + r.late + r.overdue; return den ? Math.round((r.on_time * 100) / den) : null; };
 const levelOf = (sc) => LEVELS.find(([m]) => sc >= m);
+const onTimePct = (r) => { const den = r.on_time + r.late; return den ? Math.round((r.on_time * 100) / den) : null; };
 
-async function loadScores(period) {
+async function loadPoints(period) {
   const key = String(period || "all"), c = state.scores[key];
   if (c && Date.now() - c.at < 60000) return c.rows;
-  const { data, error } = await sb.rpc("team_scores", { p_days: period || null });
+  const { data, error } = await sb.rpc("team_points", { p_days: period || null });
   if (error) throw error;
   state.scores[key] = { at: Date.now(), rows: data || [] };
   return state.scores[key].rows;
 }
 
-function scoreRing(sc, size = 58) {
-  const r = (size - 8) / 2, c = 2 * Math.PI * r;
-  const lv = sc === null ? null : levelOf(sc);
-  const off = sc === null ? c : c * (1 - sc / 100);
-  return `<div class="ring lvl-${lv ? lv[2] : "none"}" style="width:${size}px;height:${size}px"><svg viewBox="0 0 ${size} ${size}" aria-hidden="true">
-    <circle class="bg" cx="${size / 2}" cy="${size / 2}" r="${r}"/>
-    <circle class="fg" cx="${size / 2}" cy="${size / 2}" r="${r}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${c.toFixed(1)}" data-off="${off.toFixed(1)}"/>
-  </svg><b>${sc === null ? "—" : sc + "%"}</b></div>`;
+function renderPerformance() {
+  const periods = [[30, "آخر 30 يوم"], [90, "آخر 3 شهور"], [0, "من الأول"]];
+  if (state.homePeriod === undefined) state.homePeriod = 30;
+  $("#view").innerHTML = `
+    <div class="page-head"><div><h1>الأداء</h1><p class="meta">${tx("كل مهمة بتخلصها بتجيب نقط، والتأخير بيقلل النقط بس مش بيمسحها. كل ما تنجز أكتر تطلع لفوق.")}</p></div>
+      <div class="seg seg-sm" role="radiogroup" aria-label="${tx("الفترة")}">
+        ${periods.map(([d, l]) => `<label><input type="radio" name="period" value="${d}" ${state.homePeriod === d ? "checked" : ""}><span>${tx(l)}</span></label>`).join("")}
+      </div></div>
+    <div class="home-grid">
+      <section class="lb-card"><div id="lb"><div class="lb-skel">${"<i></i>".repeat(6)}</div></div></section>
+      <aside class="side-col">
+        <section class="mini-card legend">
+          <h3>${icon("target", "sm")}${tx("إزاي بنحسب النقط؟")}</h3>
+          ${PTS_RULES.map(([ic, k, l, v]) => `<div class="pr-row"><span class="pr-ico c-${k}">${icon(ic, "sm")}</span><div><b>${tx(l)}</b><small>${tx(v)}</small></div></div>`).join("")}
+          <p class="meta pr-note">${tx("المهمة اللي متسندة لأكتر من شخص بتتحسب لكل واحد فيهم. مهام الباك لوج مش بتتحسب.")}</p>
+        </section>
+      </aside>
+    </div>`;
+  $$("input[name=period]").forEach((r) => r.onchange = () => { state.homePeriod = Number(r.value); fillPerformance(true); });
+  fillPerformance(state.animate);
+}
+
+async function fillPerformance(animate) {
+  const box = $("#lb");
+  if (!box) return;
+  let rows;
+  try { rows = await loadPoints(state.homePeriod); }
+  catch (e) { box.innerHTML = `<p class="err">${esc(friendly(e))}</p>`; return; }
+  if (!$("#lb")) return;
+  const me = state.me.id;
+  const people = rows.map((r) => ({ ...r, p: profile(r.user_id) })).filter((x) => x.p);
+  const active = (x) => x.done_total > 0 || x.overdue > 0;
+  const ranked = people.filter(active).sort((a, b) => b.points - a.points || b.done_total - a.done_total || a.p.full_name.localeCompare(b.p.full_name, "ar"));
+  const noData = people.filter((x) => !active(x)).sort((a, b) => a.p.full_name.localeCompare(b.p.full_name, "ar"));
+  const sum = (k) => people.reduce((s, x) => s + x[k], 0);
+  const top = Math.max(1, ...ranked.map((x) => x.points));
+  const teamPct = onTimePct({ on_time: sum("on_time"), late: sum("late") });
+  const canOpen = (uid) => canViewTasksOf(uid);
+  const row = (x, i) => {
+    const pct = onTimePct(x);
+    return `<div class="lb-row pf-row ${x.user_id === me ? "me" : ""} ${canOpen(x.user_id) ? "link" : ""}" data-u="${x.user_id}" style="--i:${Math.min(i, 14)}" ${canOpen(x.user_id) ? 'tabindex="0" role="link"' : ""}>
+      <span class="rank r${i + 1}">${i + 1}</span>
+      <div class="person">${avatar(x.p)}<div><b>${esc(x.p.full_name)}</b><small>${esc(x.p.job_title || "")}</small></div></div>
+      <div class="pf-bar"><span style="--w:${Math.round((x.points * 100) / top)}%"></span></div>
+      <div class="lb-counts"><span class="c-ok" title="${tx("في ميعادها")}">${icon("check", "sm")}${x.on_time}</span><span class="c-late" title="${tx("متأخر أو من غير ميعاد")}">${icon("clock", "sm")}${x.late + x.no_deadline}</span><span class="c-over" title="${tx("متأخرة دلوقتي")}">${icon("flame", "sm")}${x.overdue}</span></div>
+      <span class="pf-pct" title="${tx("نسبة الالتزام بالمواعيد")}">${pct === null ? "—" : tx("{n}% في الميعاد", { n: pct })}</span>
+      <div class="pf-pts"><b>${x.points}</b><small>${tx("نقطة")}</small></div>
+    </div>`;
+  };
+  box.innerHTML = `
+    <div class="pf-sum">
+      <div><b>${sum("done_total")}</b><span>${tx("مهمة اتسلمت")}</span></div>
+      <div><b>${teamPct === null ? "—" : teamPct + "%"}</b><span>${tx("في ميعادها")}</span></div>
+      <div class="${sum("overdue") ? "bad" : ""}"><b>${sum("overdue")}</b><span>${tx("متأخرة دلوقتي")}</span></div>
+    </div>
+    ${ranked.length ? `<div class="lb-list ${animate ? "stagger" : ""}">${ranked.map(row).join("")}</div>` : `<p class="meta">${tx("لسه مفيش مهام اتسلمت في الفترة دي.")}</p>`}
+    ${noData.length ? `<div class="nodata"><h4>${tx("لسه مسلموش مهام في الفترة دي")}</h4><div class="nodata-list">${noData.map((x) => `<span class="nd-chip ${canOpen(x.user_id) ? "link" : ""}" data-u="${x.user_id}">${avatar(x.p, "sm")}${esc(x.p.full_name)}</span>`).join("")}</div></div>` : ""}`;
+  $$("[data-u]", box).forEach((el) => {
+    if (!canOpen(el.dataset.u)) return;
+    const go = () => { location.hash = `#/tasks?user=${el.dataset.u}`; };
+    el.onclick = go;
+    el.onkeydown = (e) => { if (e.key === "Enter") go(); };
+  });
+  requestAnimationFrame(() => requestAnimationFrame(() => $$("#lb .pf-bar span").forEach((b) => b.classList.add("in"))));
+}
+
+/* =====================================================================
+   Home: greeting, my week, my goals, my team's workload
+   ===================================================================== */
+const weekLeft = () => 6 - today().getDay(); // weeks run Sunday → Saturday
+
+function homeWeekHtml(myOpen) {
+  const left = weekLeft();
+  const live = myOpen.filter((t) => t.status !== "backlog");
+  const groups = [
+    ["over", "flame", "متأخرة", sortTasks(live.filter(isOverdue))],
+    ["today", "clock", "مطلوبة النهارده", sortTasks(live.filter((t) => t.deadline && daysUntil(t.deadline) === 0))],
+    ["week", "calendar", "باقي الأسبوع", sortTasks(live.filter((t) => t.deadline && daysUntil(t.deadline) > 0 && daysUntil(t.deadline) <= left))],
+  ];
+  const noDl = live.filter((t) => !t.deadline).length;
+  const later = live.filter((t) => t.deadline && daysUntil(t.deadline) > left).length;
+  const item = (t) => `<button class="next-item" data-open="${t.id}">${statusPill(t)}<b>${esc(t.title)}</b>${deadlineCell(t)}</button>`;
+  const any = groups.some((g) => g[3].length);
+  return `<section class="lb-card hm-card">
+    <header class="hm-head"><h2>${icon("calendar")}<span>${tx("أسبوعي")}</span></h2><a class="see-all" href="#/tasks">${tx("كل مهامك")}</a></header>
+    ${any ? `<div class="wk-groups">${groups.filter((g) => g[3].length).map(([k, ic, l, list]) => `
+      <div class="wk-group wk-${k}"><h4>${icon(ic, "sm")}${tx(l)}<span class="wk-n">${list.length}</span></h4>
+        <div class="next-list">${list.slice(0, 6).map(item).join("")}</div>
+        ${list.length > 6 ? `<a class="see-all" href="#/tasks">${tx("+{n} كمان", { n: list.length - 6 })}</a>` : ""}</div>`).join("")}</div>`
+      : `<div class="hm-empty">${icon("check")}<b>${tx("مفيش حاجة مطلوبة منك الأسبوع ده")}</b></div>`}
+    ${later || noDl ? `<p class="meta wk-foot">${[later ? tx("{n} مهمة بعد الأسبوع ده", { n: later }) : "", noDl ? tx("{n} مهمة من غير ميعاد", { n: noDl }) : ""].filter(Boolean).join(" · ")}</p>` : ""}
+  </section>`;
+}
+
+function homeGoalsHtml() {
+  if (!state.plansReady) return "";
+  const me = state.me.id;
+  const okrs = (state.okrs || []).filter((o) => o.members.includes(me));
+  const loose = (state.milestones || []).filter((m) => m.members.includes(me) && !okrs.some((o) => o.id === m.okr_id) && msProgress(m) < 100);
+  if (!okrs.length && !loose.length) return "";
+  const bar = (p) => `<div class="hm-bar"><span style="width:${p}%"></span></div>`;
+  return `<section class="lb-card hm-card">
+    <header class="hm-head"><h2>${icon("target")}<span>${tx("تقدم أهدافي")}</span></h2><a class="see-all" href="#/okrs">${tx("كل الأهداف")}</a></header>
+    <div class="hm-goals">
+      ${okrs.slice(0, 4).map((o) => { const p = okrProgress(o); return `<a class="hm-goal" href="#/okrs">
+        <div class="hm-gt"><b>${esc(o.title)}</b><span class="hm-pct">${p}%</span></div>${bar(p)}
+        ${o.kr_label || Number(o.kr_target) ? `<small>${icon("target", "sm")}${esc(o.kr_label || tx("النتيجة المستهدفة"))}: <b dir="ltr">${Number(o.kr_current)} / ${Number(o.kr_target)} ${esc(o.kr_unit || "")}</b> (${krPct(o)}%)</small>` : ""}
+      </a>`; }).join("")}
+      ${loose.slice(0, 4).map((m) => { const p = msProgress(m); return `<a class="hm-goal ms" href="#/milestones">
+        <div class="hm-gt"><b>${icon("flag", "sm")}${esc(m.title)}</b><span class="hm-pct">${p}%</span></div>${bar(p)}
+        <small>${tx("{d} من {n} مهمة", { d: msCounts(m).done, n: msCounts(m).total })}</small></a>`; }).join("")}
+    </div>
+  </section>`;
+}
+
+function homeTeamHtml() {
+  if (!isManager()) return "";
+  const me = state.me.id, left = weekLeft();
+  const people = (state.me.is_admin ? state.profiles.filter((p) => p.id !== me) : descendants(me)).filter((p) => p.active);
+  if (!people.length) return "";
+  const rows = people.map((p) => {
+    const open = state.tasks.filter((t) => t.assignees.includes(p.id) && t.status !== "done" && t.status !== "backlog");
+    return { p, open: open.length, over: open.filter(isOverdue).length, week: open.filter((t) => t.deadline && daysUntil(t.deadline) >= 0 && daysUntil(t.deadline) <= left).length };
+  }).sort((a, b) => b.open - a.open || b.over - a.over || a.p.full_name.localeCompare(b.p.full_name, "ar"));
+  const max = Math.max(1, ...rows.map((r) => r.open));
+  const avg = rows.reduce((a, r) => a + r.open, 0) / rows.length;
+  return `<section class="lb-card hm-card">
+    <header class="hm-head"><h2>${icon("team")}<span>${tx("ضغط الشغل على فريقك")}</span></h2><small class="meta">${tx("المهام المفتوحة دلوقتي")}</small></header>
+    <div class="wl-list">${rows.map((r) => `<div class="wl-row link" data-u="${r.p.id}" tabindex="0" role="link">
+      <div class="person">${avatar(r.p, "sm")}<div><b>${esc(r.p.full_name)}</b><small>${esc(r.p.job_title || "")}</small></div></div>
+      <div class="wl-bar ${r.open > avg * 1.5 && r.open >= 4 ? "heavy" : !r.open ? "free" : ""}"><span style="width:${(r.open * 100) / max}%"></span></div>
+      <div class="wl-nums"><span title="${tx("مفتوحة")}"><b>${r.open}</b> ${tx("مفتوحة")}</span>${r.week ? `<span class="c-late">${icon("clock", "sm")}${tx("{n} الأسبوع ده", { n: r.week })}</span>` : ""}${r.over ? `<span class="c-over">${icon("flame", "sm")}${r.over}</span>` : ""}</div>
+    </div>`).join("")}</div>
+  </section>`;
 }
 
 function renderHome() {
@@ -3654,11 +3785,9 @@ function renderHome() {
   const mine = state.tasks.filter((t) => t.assignees.includes(me.id));
   const myOpen = mine.filter((t) => t.status !== "done");
   const myLate = myOpen.filter(isOverdue).length;
-  const dueToday = myOpen.filter((t) => t.deadline && daysUntil(t.deadline) === 0).length;
-  const nextUp = sortTasks(myOpen).slice(0, 5);
+  const dueToday = myOpen.filter((t) => t.status !== "backlog" && t.deadline && daysUntil(t.deadline) === 0).length;
   const greet = new Date().getHours() < 12 ? "صباح الخير" : "مساء الخير";
   const dateLong = new Date().toLocaleDateString(LOCALE(), { weekday: "long", day: "numeric", month: "long" });
-  const periods = [[30, "آخر 30 يوم"], [90, "آخر 3 شهور"], [0, "من الأول"]];
 
   $("#view").innerHTML = `
     ${pushPromptHtml()}
@@ -3675,94 +3804,25 @@ function renderHome() {
         <a class="hstat" href="#/tasks"><span class="ico">${icon("inbox")}</span><b data-count="${myOpen.length}">${myOpen.length}</b><span>مهامك المفتوحة</span></a>
         <a class="hstat t-bad ${myLate ? "hot" : ""}" href="#/tasks"><span class="ico">${icon("flame")}</span><b data-count="${myLate}">${myLate}</b><span>متأخرة</span></a>
         <a class="hstat t-warn" href="#/tasks"><span class="ico">${icon("clock")}</span><b data-count="${dueToday}">${dueToday}</b><span>مطلوبة النهارده</span></a>
-        <div class="hstat t-ok" id="my-score"><span class="ico">${icon("target")}</span><b>—</b><span>التزامك بالمواعيد</span></div>
+        <a class="hstat t-ok" id="my-score" href="#/performance"><span class="ico">${icon("chart")}</span><b>—</b><span>${tx("نقاط أدائك (30 يوم)")}</span></a>
       </div>
     </div>
     <div class="home-grid">
-      <section class="lb-card">
-        <header class="lb-head">
-          <div><h2>${icon("trophy")}<span>أداء الفريق في المواعيد</span></h2>
-            <p>النسبة = المهام اللي اتسلمت في ميعادها ÷ (اللي اتسلمت + اللي اتأخرت أو لسه متأخرة)</p></div>
-          <div class="seg seg-sm" role="radiogroup" aria-label="الفترة">
-            ${periods.map(([d, l]) => `<label><input type="radio" name="period" value="${d}" ${state.homePeriod === d ? "checked" : ""}><span>${l}</span></label>`).join("")}
-          </div>
-        </header>
-        <div id="lb"><div class="lb-skel">${"<i></i>".repeat(6)}</div></div>
-      </section>
+      <div class="home-main">
+        ${homeWeekHtml(myOpen)}
+        ${homeGoalsHtml()}
+        ${homeTeamHtml()}
+      </div>
       <aside class="side-col">
         ${homePointsCard()}
-        <section class="mini-card">
-          <h3>${icon("tasks", "sm")}مهامك الجاية</h3>
-          ${nextUp.length ? `<div class="next-list">${nextUp.map((t) => `
-            <button class="next-item" data-open="${t.id}">
-              ${statusPill(t)}
-              <b>${esc(t.title)}</b>${deadlineCell(t)}
-            </button>`).join("")}</div>
-            <a class="see-all" href="#/tasks">كل مهامك</a>`
-          : `<p class="meta" style="margin:0">مفيش مهام مفتوحة. استمتع بيومك!</p>`}
-        </section>
-        <section class="mini-card legend">
-          <h3>${icon("target", "sm")}إزاي بنقيس؟</h3>
-          ${LEVELS.map(([m, l, k]) => `<div class="lg-row"><span class="lg-dot lvl-${k}"></span><b>${l}</b><small>${m ? tx("{n}% أو أكتر", { n: m }) : tx("أقل من 60%")}</small></div>`).join("")}
-        </section>
       </aside>
     </div>`;
 
   $("#home-new").onclick = () => openNewTask();
   $$("[data-open]").forEach((b) => b.onclick = () => openTask(b.dataset.open));
-  $$("input[name=period]").forEach((r) => r.onchange = () => { state.homePeriod = Number(r.value); fillLeaderboard(true); });
-  fillLeaderboard(state.animate);
+  $$(".wl-row[data-u]").forEach((el) => { const go = () => { location.hash = `#/tasks?user=${el.dataset.u}`; }; el.onclick = go; el.onkeydown = (e) => { if (e.key === "Enter") go(); }; });
+  loadPoints(30).then((rows) => { const r = rows.find((x) => x.user_id === me.id); const b = $("#my-score b"); if (b) b.textContent = r ? r.points : "0"; }).catch(() => {});
   wirePushPrompt();
-}
-
-async function fillLeaderboard(animate) {
-  const box = $("#lb");
-  if (!box) return;
-  let rows;
-  try { rows = await loadScores(state.homePeriod); }
-  catch (e) { box.innerHTML = `<p class="err">${esc(friendly(e))}</p>`; return; }
-  if (!$("#lb")) return;
-  const me = state.me.id;
-  const people = rows.map((r) => ({ ...r, p: profile(r.user_id), score: scoreOf(r) })).filter((x) => x.p);
-  const ranked = people.filter((x) => x.score !== null).sort((a, b) => b.score - a.score || b.on_time - a.on_time || a.p.full_name.localeCompare(b.p.full_name, "ar"));
-  const noData = people.filter((x) => x.score === null).sort((a, b) => a.p.full_name.localeCompare(b.p.full_name, "ar"));
-  const sum = (k) => people.reduce((s, x) => s + x[k], 0);
-  const teamScore = scoreOf({ on_time: sum("on_time"), late: sum("late"), overdue: sum("overdue") });
-  const mineRow = people.find((x) => x.user_id === me);
-  const ms = $("#my-score b");
-  if (ms) ms.textContent = mineRow?.score === null || !mineRow ? "—" : mineRow.score + "%";
-  const canOpen = (uid) => canViewTasksOf(uid);
-
-  const row = (x, i) => {
-    const den = x.on_time + x.late + x.overdue, lv = levelOf(x.score);
-    return `<div class="lb-row ${x.user_id === me ? "me" : ""} ${canOpen(x.user_id) ? "link" : ""}" data-u="${x.user_id}" style="--i:${Math.min(i, 14)}" ${canOpen(x.user_id) ? 'tabindex="0" role="link"' : ""}>
-      <span class="rank r${i + 1}">${i + 1}</span>
-      <div class="person">${avatar(x.p)}<div><b>${esc(x.p.full_name)}</b><small>${esc(x.p.job_title || "")}</small></div></div>
-      <div class="lb-bar" title="${tx("{a} في الموعد · {b} اتأخرت · {c} متأخرة دلوقتي", { a: x.on_time, b: x.late, c: x.overdue })}">
-        <span class="seg-ok" style="width:${(x.on_time * 100) / den}%"></span><span class="seg-late" style="width:${(x.late * 100) / den}%"></span><span class="seg-over" style="width:${(x.overdue * 100) / den}%"></span>
-      </div>
-      <div class="lb-counts"><span class="c-ok">${icon("check", "sm")}${x.on_time}</span><span class="c-late">${icon("clock", "sm")}${x.late}</span><span class="c-over">${icon("flame", "sm")}${x.overdue}</span></div>
-      <span class="lvl-pill lvl-${lv[2]}">${lv[1]}</span>
-      ${scoreRing(x.score, 52)}
-    </div>`;
-  };
-
-  box.innerHTML = `
-    <div class="team-score">
-      ${scoreRing(teamScore, 92)}
-      <div><b>${teamScore === null ? tx("لسه مفيش بيانات كفاية") : tx("الفريق ملتزم بالمواعيد بنسبة {n}%", { n: teamScore })}</b>
-        <p>${tx("{a} مهمة اتسلمت في ميعادها · {b} اتسلمت متأخر · {c} متأخرة دلوقتي", { a: sum("on_time"), b: sum("late"), c: sum("overdue") })}</p></div>
-    </div>
-    ${ranked.length ? `<div class="lb-list ${animate ? "stagger" : ""}">${ranked.map(row).join("")}</div>` : ""}
-    ${noData.length ? `<div class="nodata"><h4>لسه مفيش مهام بمواعيد اتسلمت</h4><div class="nodata-list">${noData.map((x) => `<span class="nd-chip ${canOpen(x.user_id) ? "link" : ""}" data-u="${x.user_id}">${avatar(x.p, "sm")}${esc(x.p.full_name)}</span>`).join("")}</div></div>` : ""}`;
-
-  $$("[data-u]", box).forEach((el) => {
-    if (!canOpen(el.dataset.u)) return;
-    const go = () => { location.hash = `#/tasks?user=${el.dataset.u}`; };
-    el.onclick = go;
-    el.onkeydown = (e) => { if (e.key === "Enter") go(); };
-  });
-  requestAnimationFrame(() => requestAnimationFrame(() => $$("#lb .ring .fg").forEach((c) => { c.style.strokeDashoffset = c.dataset.off; })));
 }
 
 /* =====================================================================
