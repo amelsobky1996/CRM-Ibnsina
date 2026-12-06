@@ -953,7 +953,7 @@ function renderNav() {
   if (!$("#nav")) return;
   const r = currentRoute();
   const myOpen = state.tasks.filter((t) => t.assignees.includes(state.me.id) && t.status !== "done").length;
-  const items = [["home", "الرئيسية", "home"], ["tasks", "المهام", "tasks", myOpen], ...(state.plansReady ? [["milestones", "Milestones", "flag"], ["okrs", "OKRs", "target"]] : []), ["chat", "المحادثات", "chat", "chat"], ["projects", "المشاريع", "projects"], ["weekly", "التقرير الأسبوعي", "report"], ["attendance", "الحضور والنقاط", "trophy"]];
+  const items = [["home", "الرئيسية", "home"], ["tasks", "المهام", "tasks", myOpen], ...(state.plansReady ? [["milestones", "الأهداف المرحلية", "flag"], ["okrs", "الأهداف", "target"]] : []), ["chat", "المحادثات", "chat", "chat"], ["projects", "المشاريع", "projects"], ["weekly", "التقرير الأسبوعي", "report"], ["attendance", "الحضور والنقاط", "trophy"]];
   if (isManager()) items.push(["reports", "التقارير", "report"]);
   if (isManager()) items.push(["team", "أداء الفريق", "team"]);
   items.push(["org", "الهيكل التنظيمي", "org"]);
@@ -1557,7 +1557,7 @@ function openNewTask(status = "todo", colId = null, opts = {}) {
         <label class="field"><span>${tx("تاريخ البداية")}</span><input class="input" type="date" name="start_date" value="${cairoToday()}"></label>
         <label class="field"><span>${tx("تاريخ النهاية")}</span><input class="input" type="date" name="deadline" min="${cairoToday()}"></label>
       </div>
-      ${state.plansReady ? `<label class="field"><span>Milestone <em class="hint-inline">${tx("اختياري")}</em></span><select class="input" name="milestone_id">${msOptions(opts.milestone || "")}</select></label>` : ""}
+      ${state.plansReady ? `<label class="field"><span>${tx("الهدف المرحلي")} <em class="hint-inline">${tx("اختياري")}</em></span><select class="input" name="milestone_id">${msOptions(opts.milestone || "")}</select></label>` : ""}
       <div class="field nt-assign"><span class="nt-as-head">${tx("إسناد إلى")}<label class="bl-toggle"><input type="checkbox" name="to_backlog" ${status === "backlog" ? "checked" : ""}><i></i>${tx("حطها في الباك لوج من غير إسناد")}</label></span>
         <div class="nt-as-pick" ${status === "backlog" ? "hidden" : ""}>${peoplePicker([state.me.id])}</div>
         <p class="bl-note nt-bl-note" ${status === "backlog" ? "" : "hidden"}>${icon("inbox", "sm")}<span>${tx("المهمة هتستنى في الباك لوج. لما تتنقل لـ «جديدة» تقدر تسندها لأي موظف.")}</span></p></div>
@@ -1815,7 +1815,7 @@ function openTask(id) {
 
       <div class="${state.plansReady ? "row2" : ""}"><label class="field"><span>المشروع</span>
         <select class="input" name="project_id" ${edit ? "" : "disabled"}>${projectOptions(t.project_id, { includeArchivedId: t.project_id })}</select></label>
-      ${state.plansReady ? `<label class="field"><span>Milestone</span><select class="input" name="milestone_id" ${work ? "" : "disabled"}>${msOptions(t.milestone_id || "")}</select></label>` : ""}</div>
+      ${state.plansReady ? `<label class="field"><span>${tx("الهدف المرحلي")}</span><select class="input" name="milestone_id" ${work ? "" : "disabled"}>${msOptions(t.milestone_id || "")}</select></label>` : ""}</div>
       <div class="row2">
         <label class="field"><span>الحالة</span>
           <select class="input" name="status" ${work ? "" : "disabled"}>${statusOptions(t.project_id, t.status === "backlog" ? "backlog" : taskCol(t)?.id || t.status)}</select></label>
@@ -3238,11 +3238,11 @@ function msChoices(keep) {
 }
 function msOptions(selected) {
   const list = msChoices(selected);
-  return `<option value="">${tx("بدون Milestone")}</option>` + list.map((m) => `<option value="${m.id}" ${m.id === selected ? "selected" : ""}>${esc(m.title)}${m.okr_id && okrById(m.okr_id) ? ` · ${esc(okrById(m.okr_id).title)}` : ""}</option>`).join("");
+  return `<option value="">${tx("بدون هدف مرحلي")}</option>` + list.map((m) => `<option value="${m.id}" ${m.id === selected ? "selected" : ""}>${esc(m.title)}${m.okr_id && okrById(m.okr_id) ? ` · ${esc(okrById(m.okr_id).title)}` : ""}</option>`).join("");
 }
 function msChipHtml(t) {
   const m = t.milestone_id && msById(t.milestone_id);
-  return m ? `<span class="ms-chip" title="${esc(tx("تابعة لـ Milestone: {m}", { m: m.title }))}">${icon("flag", "sm")}<bdi>${esc(m.title)}</bdi></span>` : "";
+  return m ? `<span class="ms-chip" title="${esc(tx("تابعة للهدف المرحلي: {m}", { m: m.title }))}">${icon("flag", "sm")}<bdi>${esc(m.title)}</bdi></span>` : "";
 }
 function msDue(ms, pct) {
   if (!ms.due_date) return `<span class="t-deadline">${icon("calendar", "sm")}${tx("بدون موعد")}</span>`;
@@ -3276,12 +3276,12 @@ function renderMilestones() {
   tabs.push(["all", tx("الكل"), all.length]);
   $("#view").innerHTML = `
     <div class="page-head">
-      <div><h1>Milestones</h1><p>${tx("محطات الشغل الكبيرة، وكل واحدة جواها مهامها")}</p></div>
-      <button class="btn primary" id="new-ms">${icon("plus")}${tx("Milestone جديدة")}</button>
+      <div><h1>${tx("الأهداف المرحلية")}</h1><p>${tx("محطات الشغل الكبيرة، وكل واحد جواه مهامه")}</p></div>
+      <button class="btn primary" id="new-ms">${icon("plus")}${tx("هدف مرحلي جديد")}</button>
     </div>
     ${planTabs("msTab", tabs)}
     ${list.length ? `<div class="ms-grid ${state.animate ? "stagger" : ""}">${list.map((m, i) => msCard(m, i)).join("")}</div>`
-      : `<div class="empty"><div class="ill">${icon("flag")}</div><b>${tx("مفيش Milestones هنا لسه")}</b>${tx("اعمل Milestone واربط بيها المهام اللي بتوصّل ليها.")}</div>`}`;
+      : `<div class="empty"><div class="ill">${icon("flag")}</div><b>${tx("مفيش أهداف مرحلية هنا لسه")}</b>${tx("اعمل هدف مرحلي واربط بيه المهام اللي بتوصّل ليه.")}</div>`}`;
   $("#new-ms").onclick = () => openMsModal();
   $$("[data-ptab]").forEach((b) => b.onclick = () => { state.msTab = b.dataset.ptab; state.animate = true; route(); });
   $$("[data-ms]").forEach((c) => { c.onclick = () => openMilestone(c.dataset.ms); c.onkeydown = (e) => { if (e.key === "Enter") openMilestone(c.dataset.ms); }; });
@@ -3300,7 +3300,7 @@ function msCard(m, i = 0) {
 }
 function openMilestone(id) {
   const m = msById(id);
-  if (!m) return toast(tx("الـ Milestone دي مبقتش موجودة"), true);
+  if (!m) return toast(tx("الهدف المرحلي ده مبقاش موجود"), true);
   const ts = sortTasks(msTasks(m)), pct = msProgress(m), manage = canManageMs(m);
   const o = m.okr_id && okrById(m.okr_id), creator = profile(m.created_by);
   const ov = openModal(`
@@ -3314,6 +3314,7 @@ function openMilestone(id) {
         <div class="ms-people">${m.members.map(profile).filter(Boolean).map((p) => `<span class="ms-person">${avatar(p, "sm")}${esc(p.full_name)}</span>`).join("")}</div>
       </div></div>
       <div class="ms-tasks-head"><h3>${icon("tasks", "sm")}${tx("المهام")}</h3><span class="grow"></span>
+        ${ts.some((t) => t.status !== "done" && t.status !== "backlog" && canWorkOn(t)) ? `<button class="btn sm" id="ms-backlog">${icon("inbox", "sm")}${tx("نقل المهام للباك لوج")}</button>` : ""}
         <button class="btn sm" id="ms-link">${icon("link", "sm")}${tx("ربط مهمة موجودة")}</button>
         <button class="btn sm primary" id="ms-new">${icon("plus", "sm")}${tx("مهمة جديدة")}</button></div>
       <div class="ms-tasks">${ts.length ? ts.map((t) => `
@@ -3321,12 +3322,22 @@ function openMilestone(id) {
           <span class="pill s-${t.status}">${tx(STATUS[t.status])}</span>
           <span class="grow ms-t-title">${tnoHtml(t)}${esc(t.title)}</span>
           ${avatarsCell(t.assignees)}${pbar(taskPct(t))}
-          ${canWorkOn(t) ? `<button class="icon-btn sm" data-unlink="${t.id}" title="${tx("فك الربط بالـ Milestone")}" aria-label="${tx("فك الربط بالـ Milestone")}">${icon("close", "sm")}</button>` : ""}
-        </div>`).join("") : `<p class="muted ms-none">${tx("مفيش مهام في الـ Milestone دي لسه.")}</p>`}</div>
+          ${canWorkOn(t) ? `<button class="icon-btn sm" data-unlink="${t.id}" title="${tx("فك الربط بالهدف المرحلي")}" aria-label="${tx("فك الربط بالهدف المرحلي")}">${icon("close", "sm")}</button>` : ""}
+        </div>`).join("") : `<p class="muted ms-none">${tx("مفيش مهام في الهدف المرحلي ده لسه.")}</p>`}</div>
     </div>`, { label: m.title, wide: true });
   const reopen = () => { state.animate = false; route(); openMilestone(id); };
-  $("#ms-new", ov).onclick = () => { closeModal(); openNewTask("todo", null, { milestone: m.id }); };
+  $("#ms-new", ov).onclick = () => { closeModal(); openNewTask("backlog", null, { milestone: m.id }); };
   $("#ms-link", ov).onclick = () => linkTasksDialog(m, reopen);
+  const mb = $("#ms-backlog", ov);
+  if (mb) mb.onclick = async () => {
+    const ids = ts.filter((t) => t.status !== "done" && t.status !== "backlog" && canWorkOn(t)).map((t) => t.id);
+    if (!ids.length) return toast(tx("مفيش مهام تتنقل للباك لوج"));
+    if (!(await confirmDialog({ title: tx("تنقل {n} مهمة للباك لوج؟", { n: ids.length }), body: tx("المهام اللي لسه مخلصتش هتتشال من عند المسؤولين عنها وتستنى في الباك لوج لحد ما تتسند تاني."), ok: tx("انقلها"), ic: "inbox", danger: false }))) return;
+    mb.disabled = true;
+    const { error } = await sb.from("tasks").update({ status: "backlog" }).in("id", ids);
+    if (error) { mb.disabled = false; return toast(friendly(error), true); }
+    await loadTasks(); reopen(); toast(tx("اتنقلت {n} مهمة للباك لوج", { n: ids.length }));
+  };
   $$("[data-open-task]", ov).forEach((r) => { r.onclick = (e) => { if (e.target.closest("[data-unlink]")) return; closeModal(); openTask(r.dataset.openTask); }; r.onkeydown = (e) => { if (e.key === "Enter") r.click(); }; });
   $$("[data-unlink]", ov).forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
@@ -3337,7 +3348,7 @@ function openMilestone(id) {
   });
   const ed = $("#ms-edit", ov); if (ed) ed.onclick = () => openMsModal(m);
   const dl = $("#ms-del", ov); if (dl) dl.onclick = async () => {
-    if (!(await confirmDialog({ title: tx("تحذف «{t}»؟", { t: m.title }), body: tx("المهام نفسها مش هتتمسح، بس هتتفك من الـ Milestone.") , ok: tx("احذف") }))) return;
+    if (!(await confirmDialog({ title: tx("تحذف «{t}»؟", { t: m.title }), body: tx("المهام نفسها مش هتتمسح، بس هتتفك من الهدف المرحلي.") , ok: tx("احذف") }))) return;
     const { error } = await sb.from("milestones").delete().eq("id", m.id);
     if (error) return toast(friendly(error), true);
     await Promise.all([loadPlans(), loadTasks()]); closeModal(); state.animate = false; route(); toast(tx("اتحذفت"));
@@ -3371,19 +3382,19 @@ function openMsModal(m = null, preset = {}) {
   const canPick = assignableIds().length > 1;
   const members = m ? m.members : preset.members || [me];
   const ov = openModal(`
-    <h2>${edit ? tx("تعديل الـ Milestone") : tx("Milestone جديدة")}</h2>
+    <h2>${edit ? tx("تعديل الهدف المرحلي") : tx("هدف مرحلي جديد")}</h2>
     <form id="msf">
       <label class="field"><span>${tx("الاسم")}</span><input class="input" name="title" maxlength="200" required value="${esc(m?.title || "")}" placeholder="${tx("مثلًا: إطلاق النسخة التانية")}"></label>
       <label class="field"><span>${tx("التفاصيل")}</span><textarea class="input" name="description" rows="2">${esc(m?.description || "")}</textarea></label>
       <div class="row2">
         <label class="field"><span>${tx("الموعد النهائي")}</span><input class="input" type="date" name="due_date" value="${m?.due_date || ""}"></label>
-        <label class="field"><span>OKR</span><select class="input" name="okr_id"><option value="">${tx("من غير OKR")}</option>${okrs.map((o) => `<option value="${o.id}" ${o.id === sel ? "selected" : ""}>${esc(o.title)}</option>`).join("")}</select></label>
+        <label class="field"><span>${tx("الهدف")}</span><select class="input" name="okr_id"><option value="">${tx("من غير هدف")}</option>${okrs.map((o) => `<option value="${o.id}" ${o.id === sel ? "selected" : ""}>${esc(o.title)}</option>`).join("")}</select></label>
       </div>
-      <p class="hint ms-w-hint">${tx("وزن الـ Milestone جوه الـ OKR بيحدده المدير من صفحة OKRs.")}</p>
+      <p class="hint ms-w-hint">${tx("وزن الهدف المرحلي جوه الهدف بيحدده المدير من صفحة الأهداف.")}</p>
       ${canPick ? `<div class="field"><span>${tx("لمين؟")}</span>${peoplePicker(members, [...new Set([...assignableIds(), ...members])])}</div>` : ""}
       <p class="err" id="msf-err"></p>
       <div class="modal-foot"><button type="button" class="btn ghost" data-close>${tx("إلغاء")}</button><span class="spacer"></span><button class="btn primary" type="submit">${icon("check", "sm")}${edit ? tx("حفظ") : tx("إضافة")}</button></div>
-    </form>`, { label: tx("Milestone") });
+    </form>`, { label: tx("هدف مرحلي") });
   if (canPick) wirePeopleSearch(ov);
   $("[data-close]", ov).onclick = closeModal;
   $("#msf", ov).onsubmit = async (e) => {
@@ -3391,7 +3402,7 @@ function openMsModal(m = null, preset = {}) {
     const f = new FormData(e.target), err = (x) => { $("#msf-err", ov).textContent = tx(x); };
     const title = String(f.get("title") || "").trim();
     const who = canPick ? f.getAll("assignee") : [me];
-    if (!title) return err("اكتب اسم الـ Milestone");
+    if (!title) return err("اكتب اسم الهدف المرحلي");
     if (!who.length) return err("اختار شخص واحد على الأقل");
     const row = { title, description: String(f.get("description") || "").trim() || null, due_date: f.get("due_date") || null, okr_id: f.get("okr_id") || null };
     const btn = e.submitter; btn.disabled = true;
@@ -3405,7 +3416,7 @@ function openMsModal(m = null, preset = {}) {
       if (rem.length) { const { error } = await sb.from("milestone_members").delete().eq("milestone_id", id).in("user_id", rem); if (error) throw error; }
       await loadPlans(); closeModal(); state.animate = false; route();
       if (currentRoute().page === "milestones") openMilestone(id);
-      toast(edit ? tx("اتحفظت") : tx("اتعملت الـ Milestone"));
+      toast(edit ? tx("اتحفظت") : tx("اتعمل الهدف المرحلي"));
     } catch (ex) { btn.disabled = false; err(friendly(ex)); }
   };
 }
@@ -3422,12 +3433,12 @@ function renderOkrs() {
   const list = state.okrTab === "team" ? team : mine;
   $("#view").innerHTML = `
     <div class="page-head">
-      <div><h1>OKRs</h1><p>${tx("الأهداف ونتايجها، ومعاها الـ Milestones اللي بتوصّل ليها")}</p></div>
-      ${mgr ? `<button class="btn primary" id="new-okr">${icon("plus")}${tx("OKR جديد")}</button>` : ""}
+      <div><h1>${tx("الأهداف")}</h1><p>${tx("الأهداف ونتايجها، ومعاها الأهداف المرحلية اللي بتوصّل ليها")}</p></div>
+      ${mgr ? `<button class="btn primary" id="new-okr">${icon("plus")}${tx("هدف جديد")}</button>` : ""}
     </div>
     ${mgr || team.length ? planTabs("okrTab", [["mine", tx("أهدافي"), mine.length], ["team", tx("أهداف فريقي"), team.length]]) : ""}
     ${list.length ? `<div class="okr-list ${state.animate ? "stagger" : ""}">${list.map((o, i) => okrCard(o, i)).join("")}</div>`
-      : `<div class="empty"><div class="ill">${icon("target")}</div><b>${state.okrTab === "team" ? tx("مفيش OKRs لفريقك لسه") : tx("مفيش OKRs ليك لسه")}</b>${mgr ? tx("اضغط «OKR جديد» وحدّد الهدف والـ Milestones وأوزانها.") : tx("مديرك هو اللي بيحدد الـ OKRs بتاعتك.")}</div>`}`;
+      : `<div class="empty"><div class="ill">${icon("target")}</div><b>${state.okrTab === "team" ? tx("مفيش أهداف لفريقك لسه") : tx("مفيش أهداف ليك لسه")}</b>${mgr ? tx("اضغط «هدف جديد» وحدّد النتيجة المستهدفة والأهداف المرحلية وأوزانها.") : tx("مديرك هو اللي بيحدد أهدافك.")}</div>`}`;
   const n = $("#new-okr"); if (n) n.onclick = () => openOkrModal();
   $$("[data-ptab]").forEach((b) => b.onclick = () => { state.okrTab = b.dataset.ptab; state.animate = true; route(); });
   $$("[data-okr-edit]").forEach((b) => b.onclick = () => openOkrModal(okrById(b.dataset.okrEdit)));
@@ -3447,7 +3458,7 @@ function okrCard(o, i = 0) {
     <header class="okr-head">
       ${ring(pct, "var(--brand)")}
       <div class="grow">
-        <span class="okr-kicker">${icon("target", "sm")}OKR${period ? ` · ${period}` : ""}${ends != null && pct < 100 ? ends < 0 ? ` · <b class="bad">${tx("الفترة خلصت")}</b>` : ends <= 14 ? ` · <b class="warn">${tx("فاضل {n} يوم", { n: ends })}</b>` : "" : ""}</span>
+        <span class="okr-kicker">${icon("target", "sm")}${tx("هدف")}${period ? ` · ${period}` : ""}${ends != null && pct < 100 ? ends < 0 ? ` · <b class="bad">${tx("الفترة خلصت")}</b>` : ends <= 14 ? ` · <b class="warn">${tx("فاضل {n} يوم", { n: ends })}</b>` : "" : ""}</span>
         <h3>${esc(o.title)}</h3>
         ${o.description ? `<p class="ms-desc">${esc(o.description)}</p>` : ""}
         <div class="okr-people">${ppl.map((p) => `<span class="ms-person">${avatar(p, "sm")}${esc(p.full_name)}</span>`).join("")}</div>
@@ -3455,30 +3466,30 @@ function okrCard(o, i = 0) {
       ${manage ? `<div class="okr-tools"><button class="btn sm" data-okr-edit="${o.id}">${icon("edit", "sm")}${tx("تعديل")}</button><button class="btn sm ghost danger-text" data-okr-del="${o.id}" aria-label="${tx("حذف")}">${icon("trash", "sm")}</button></div>` : ""}
     </header>
     ${o.kr_label || Number(o.kr_target) ? `<div class="kr">
-      <div class="kr-top"><span class="kr-label">Key Result: <b>${esc(o.kr_label || "")}</b></span>
+      <div class="kr-top"><span class="kr-label">${tx("النتيجة المستهدفة")}: <b>${esc(o.kr_label || "")}</b></span>
         <span class="kr-num"><b dir="ltr">${fmtNum(o.kr_current)}</b> / <span dir="ltr">${fmtNum(o.kr_target)}</span> ${esc(o.kr_unit || "")}</span>
         ${manage || o.members.includes(me) ? `<button class="btn sm ghost" data-kr="${o.id}">${icon("edit", "sm")}${tx("تحديث الرقم")}</button>` : ""}</div>
       ${pbar(krPct(o), "kr-bar")}
     </div>` : ""}
     <div class="okr-ms">
-      <div class="okr-ms-head"><h4>${icon("flag", "sm")}Milestones</h4>
+      <div class="okr-ms-head"><h4>${icon("flag", "sm")}${tx("الأهداف المرحلية")}</h4>
         ${ms.length && wsum !== 100 ? `<span class="w-warn">${icon("alert", "sm")}${tx("مجموع الأوزان {w}% مش 100%", { w: wsum })}${manage ? ` <button class="linkish" data-weights="${o.id}">${tx("ظبط الأوزان")}</button>` : ""}</span>` : ""}
         <span class="grow"></span>
-        ${manage || o.members.includes(me) ? `<button class="btn sm" data-okr-ms="${o.id}">${icon("plus", "sm")}Milestone</button>` : ""}</div>
+        ${manage || o.members.includes(me) ? `<button class="btn sm" data-okr-ms="${o.id}">${icon("plus", "sm")}${tx("هدف مرحلي")}</button>` : ""}</div>
       ${ms.length ? ms.map((m) => { const p = msProgress(m), ts = msTasks(m); return `
         <div class="okr-ms-row" data-ms="${m.id}" role="button" tabindex="0">
           <span class="w-badge" title="${tx("الوزن")}">${Number(m.weight) || 0}%</span>
           <span class="grow"><b>${esc(m.title)}</b><small>${tx("{d} من {n} مهمة", { d: ts.filter((t) => t.status === "done").length, n: ts.length })} · ${msDue(m, p)}</small></span>
           ${pbar(p)}
-          <span class="contrib" title="${tx("نصيبها من الـ OKR")}">+${Math.round((Number(m.weight) || 0) * p / 100)}%</span>
-        </div>`; }).join("") : `<p class="muted ms-none">${tx("مفيش Milestones لسه.")}</p>`}
+          <span class="contrib" title="${tx("نصيبه من الهدف")}">+${Math.round((Number(m.weight) || 0) * p / 100)}%</span>
+        </div>`; }).join("") : `<p class="muted ms-none">${tx("مفيش أهداف مرحلية لسه.")}</p>`}
     </div>
   </article>`;
 }
 const fmtNum = (n) => Number(n || 0).toLocaleString(LOCALE(), { maximumFractionDigits: 2 });
 async function updateKr(o) {
   if (!o) return;
-  const v = await promptDialog({ title: tx("تحديث الـ Key Result"), label: `${o.kr_label || "Key Result"}${o.kr_target ? ` (${tx("المستهدف {n}", { n: fmtNum(o.kr_target) })})` : ""}`, value: String(Number(o.kr_current) || 0), ok: tx("حفظ"), max: 20 });
+  const v = await promptDialog({ title: tx("تحديث النتيجة المستهدفة"), label: `${o.kr_label || tx("النتيجة المستهدفة")}${o.kr_target ? ` (${tx("المستهدف {n}", { n: fmtNum(o.kr_target) })})` : ""}`, value: String(Number(o.kr_current) || 0), ok: tx("حفظ"), max: 20 });
   if (v == null) return;
   const num = Number(String(v).replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/,/g, ""));
   if (!Number.isFinite(num) || num < 0) return toast(tx("اكتب رقم صحيح"), true);
@@ -3487,7 +3498,7 @@ async function updateKr(o) {
   o.kr_current = num; state.animate = false; route(); toast(tx("اتحدّث"));
 }
 async function deleteOkr(o) {
-  if (!o || !(await confirmDialog({ title: tx("تحذف الـ OKR «{t}»؟", { t: o.title }), body: tx("الـ Milestones ومهامها هيفضلوا موجودين، بس هيتفكّوا من الـ OKR."), ok: tx("احذف") }))) return;
+  if (!o || !(await confirmDialog({ title: tx("تحذف الهدف «{t}»؟", { t: o.title }), body: tx("الأهداف المرحلية ومهامها هيفضلوا موجودين، بس هيتفكّوا من الهدف."), ok: tx("احذف") }))) return;
   const { error } = await sb.from("okrs").delete().eq("id", o.id);
   if (error) return toast(friendly(error), true);
   await loadPlans(); state.animate = false; route(); toast(tx("اتحذف"));
@@ -3499,7 +3510,7 @@ function openOkrModal(o = null) {
   let rows = existing.map((m) => ({ id: m.id, title: m.title, weight: Number(m.weight) || 0, due: m.due_date || "" }));
   if (!rows.length) rows = [{ title: "", weight: 100, due: "" }];
   const ov = openModal(`
-    <h2>${edit ? tx("تعديل الـ OKR") : tx("OKR جديد")}</h2>
+    <h2>${edit ? tx("تعديل الهدف") : tx("هدف جديد")}</h2>
     <form id="okf">
       <label class="field"><span>${tx("الهدف (Objective)")}</span><input class="input" name="title" maxlength="200" required value="${esc(o?.title || "")}" placeholder="${tx("مثلًا: نكبّر استخدام تطبيق الصيدليات")}"></label>
       <label class="field"><span>${tx("التفاصيل")}</span><textarea class="input" name="description" rows="2">${esc(o?.description || "")}</textarea></label>
@@ -3507,7 +3518,7 @@ function openOkrModal(o = null) {
         <label class="field"><span>${tx("من")}</span><input class="input" type="date" name="start_date" value="${o?.start_date || ""}"></label>
         <label class="field"><span>${tx("إلى")}</span><input class="input" type="date" name="end_date" value="${o?.end_date || ""}"></label>
       </div>
-      <fieldset class="kr-set"><legend>Key Result</legend>
+      <fieldset class="kr-set"><legend>${tx("النتيجة المستهدفة")}</legend>
         <div class="row4 kr-row">
           <label class="field kr-l"><span>${tx("بيتقاس بإيه؟")}</span><input class="input" name="kr_label" maxlength="120" value="${esc(o?.kr_label || "")}" placeholder="${tx("مثلًا: عدد التحميلات")}"></label>
           <label class="field"><span>${tx("المستهدف")}</span><input class="input" type="number" min="0" step="any" name="kr_target" value="${o ? Number(o.kr_target) : ""}" dir="ltr"></label>
@@ -3516,13 +3527,13 @@ function openOkrModal(o = null) {
         </div>
       </fieldset>
       <div class="field"><span>${tx("لمين؟")}</span>${peoplePicker(o ? o.members : [], [...new Set([...pickable.filter((u) => u !== me || state.me.is_admin), ...(o ? o.members : [])])])}</div>
-      <fieldset class="okr-ms-set"><legend>Milestones <em class="hint-inline">${tx("الأوزان لازم مجموعها يبقى 100%")}</em></legend>
+      <fieldset class="okr-ms-set"><legend>${tx("الأهداف المرحلية")} <em class="hint-inline">${tx("الأوزان لازم مجموعها يبقى 100%")}</em></legend>
         <div id="okr-rows"></div>
-        <div class="okr-rows-foot"><button type="button" class="btn sm" id="add-row">${icon("plus", "sm")}Milestone</button><span class="grow"></span><span class="w-total" id="w-total"></span><button type="button" class="linkish" id="w-even">${tx("وزّعها بالتساوي")}</button></div>
+        <div class="okr-rows-foot"><button type="button" class="btn sm" id="add-row">${icon("plus", "sm")}${tx("هدف مرحلي")}</button><span class="grow"></span><span class="w-total" id="w-total"></span><button type="button" class="linkish" id="w-even">${tx("وزّعها بالتساوي")}</button></div>
       </fieldset>
       <p class="err" id="okf-err"></p>
-      <div class="modal-foot"><button type="button" class="btn ghost" data-close>${tx("إلغاء")}</button><span class="spacer"></span><button class="btn primary" type="submit">${icon("check", "sm")}${edit ? tx("حفظ") : tx("إنشاء الـ OKR")}</button></div>
-    </form>`, { label: "OKR", wide: true });
+      <div class="modal-foot"><button type="button" class="btn ghost" data-close>${tx("إلغاء")}</button><span class="spacer"></span><button class="btn primary" type="submit">${icon("check", "sm")}${edit ? tx("حفظ") : tx("إنشاء الهدف")}</button></div>
+    </form>`, { label: tx("الهدف"), wide: true });
   wirePeopleSearch(ov);
   const box = $("#okr-rows", ov);
   const sync = () => {
@@ -3531,7 +3542,7 @@ function openOkrModal(o = null) {
   const total = () => { const t = Math.round(rows.filter((r) => r.title.trim()).reduce((a, r) => a + r.weight, 0) * 100) / 100; const el = $("#w-total", ov); el.textContent = tx("المجموع: {w}%", { w: t }); el.classList.toggle("bad", rows.some((r) => r.title.trim()) && t !== 100); el.classList.toggle("ok", t === 100); return t; };
   const paint = () => {
     box.innerHTML = rows.map((r, i) => `<div class="okr-row" data-i="${i}">
-      <input class="input" data-k="title" maxlength="200" placeholder="${tx("اسم الـ Milestone")}" value="${esc(r.title)}" aria-label="${tx("اسم الـ Milestone")}">
+      <input class="input" data-k="title" maxlength="200" placeholder="${tx("اسم الهدف المرحلي")}" value="${esc(r.title)}" aria-label="${tx("اسم الهدف المرحلي")}">
       <span class="w-in"><input class="input" data-k="weight" type="number" min="0" max="100" step="any" value="${r.weight}" dir="ltr" aria-label="${tx("الوزن")}"><b>%</b></span>
       <input class="input" data-k="due" type="date" value="${r.due}" aria-label="${tx("الموعد النهائي")}">
       <button type="button" class="icon-btn sm" data-rm="${i}" aria-label="${tx("شيل")}">${icon("close", "sm")}</button>
@@ -3551,7 +3562,7 @@ function openOkrModal(o = null) {
     const live = rows.filter((r) => r.title.trim());
     if (!title) return err("اكتب الهدف");
     if (!who.length) return err("اختار شخص واحد على الأقل");
-    if (live.length && total() !== 100) return err("مجموع أوزان الـ Milestones لازم يبقى 100%");
+    if (live.length && total() !== 100) return err("مجموع أوزان الأهداف المرحلية لازم يبقى 100%");
     const sd = f.get("start_date") || null, ed = f.get("end_date") || null;
     if (sd && ed && ed < sd) return err("تاريخ النهاية قبل البداية");
     const row = { title, description: String(f.get("description") || "").trim() || null, start_date: sd, end_date: ed,
@@ -3581,7 +3592,7 @@ function openOkrModal(o = null) {
       if (gone.length) { const { error } = await sb.from("milestones").update({ okr_id: null }).in("id", gone); if (error) throw error; }
       if (Object.keys(weights).length) { const { error } = await sb.rpc("set_okr_weights", { p_okr: id, p_weights: weights }); if (error) throw error; }
       await loadPlans(); closeModal(); state.okrTab = who.includes(me) ? "mine" : "team"; state.animate = false; route();
-      toast(edit ? tx("اتحفظ") : tx("اتعمل الـ OKR"));
+      toast(edit ? tx("اتحفظ") : tx("اتعمل الهدف"));
     } catch (ex) { btn.disabled = false; err(friendly(ex)); }
   };
 }
