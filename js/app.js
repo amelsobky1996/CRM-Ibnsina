@@ -221,7 +221,9 @@ function canManageTask(t) {
     t.assignees.some((u) => isAncestor(me, u));
 }
 // backlog tasks belong to nobody yet: their creator, managers and admins can groom and assign them
-const canWorkOn = (t) => canManageTask(t) || t.assignees.includes(state.me.id) || (t.status === "backlog" && isManager());
+const canWorkOn = (t) => canManageTask(t) || t.assignees.includes(state.me.id);
+// whose tasks can the current user open: themselves, everyone under them, everyone for admins
+const canViewTasksOf = (uid) => !!state.me && (state.me.is_admin || uid === state.me.id || descendants(state.me.id).some((p) => p.id === uid));
 // must mirror the "tasks delete" RLS policy
 const canDeleteTask = (t) => state.me.is_admin || t.created_by === state.me.id || (t.created_by && isAncestor(state.me.id, t.created_by));
 const canEditProject = (p) => state.me.is_admin || p.created_by === state.me.id || p.lead_id === state.me.id ||
@@ -1305,7 +1307,7 @@ function renderTasks() {
                 .map(([k, l, ic, tone, n]) => `<button class="tf-stat ${tone} ${v.status === k ? "on" : ""}" data-fst="${k}" aria-pressed="${v.status === k}"><span class="ico">${icon(ic, "sm")}</span><b>${n}</b><span>${l}</span></button>`).join("")}
             </div>
             <h4>${tx("الموظف")}</h4>
-            <select class="input" id="tf-user" aria-label="${tx("الموظف")}"><option value="">${tx("كل الموظفين")}</option>${state.profiles.filter((p) => p.active && p.id !== state.me.id).sort((a, b) => a.full_name.localeCompare(b.full_name, "ar")).map((p) => `<option value="${p.id}" ${v.user === p.id ? "selected" : ""}>${esc(p.full_name)}</option>`).join("")}</select>
+            <select class="input" id="tf-user" aria-label="${tx("الموظف")}" ${state.profiles.some((p) => p.active && p.id !== state.me.id && canViewTasksOf(p.id)) ? "" : "hidden"}><option value="">${tx("كل الموظفين")}</option>${state.profiles.filter((p) => p.active && p.id !== state.me.id && canViewTasksOf(p.id)).sort((a, b) => a.full_name.localeCompare(b.full_name, "ar")).map((p) => `<option value="${p.id}" ${v.user === p.id ? "selected" : ""}>${esc(p.full_name)}</option>`).join("")}</select>
             ${v.status !== "all" || v.tab !== defTab || v.user ? `<button class="tf-reset" id="tf-reset">${icon("close", "sm")}${tx("مسح الفلتر")}</button>` : ""}
           </div>
         </div>
@@ -2174,6 +2176,10 @@ const archRowActions = (t) =>
    Projects
    ===================================================================== */
 function projectStats(pid) {
+  if (state.rollups) {
+    const r = state.rollups.project.get(pid) || { total: 0, done: 0, overdue: 0, progress: 0, people: [] };
+    return { total: r.total, done: r.done, open: r.total - r.done, overdue: r.overdue, progress: r.progress, people: r.people };
+  }
   const ts = state.tasks.filter((t) => t.project_id === pid);
   const done = ts.filter((t) => t.status === "done").length;
   const progress = ts.length ? Math.round(ts.reduce((s, t) => s + (t.status === "done" ? 100 : t.progress), 0) / ts.length) : 0;
@@ -3186,11 +3192,21 @@ function planBacklog(id, target = "todo") {
    Milestones & OKRs (DB v29)
    OKR → Milestones (weighted, Σ = 100) → Tasks. Progress rolls up automatically.
    ===================================================================== */
+// progress per project / milestone over ALL tasks (DB v30), since people only see part of them
+async function loadRollups() {
+  const { data, error } = await sb.rpc("task_rollups");
+  if (error || !Array.isArray(data)) { state.rollups = null; return; }
+  const r = { project: new Map(), milestone: new Map() };
+  data.forEach((x) => r[x.kind]?.set(x.ref, { total: x.total, done: x.done, overdue: x.overdue, progress: Math.round(Number(x.progress) || 0), people: x.people || [] }));
+  state.rollups = r;
+}
 async function loadPlans() {
+  const rp = loadRollups().catch(() => { state.rollups = null; });
   const [m, o] = await Promise.all([
     sb.from("milestones").select("*, milestone_members(user_id)").order("created_at", { ascending: false }),
     sb.from("okrs").select("*, okr_members(user_id)").order("created_at", { ascending: false }),
   ]);
+  await rp;
   if (m.error || o.error) { state.plansReady = false; state.milestones = []; state.okrs = []; return; }
   state.plansReady = true;
   state.milestones = m.data.map((x) => ({ ...x, members: (x.milestone_members || []).map((a) => a.user_id) }));
@@ -3200,7 +3216,16 @@ const msById = (id) => (state.milestones || []).find((m) => m.id === id);
 const okrById = (id) => (state.okrs || []).find((o) => o.id === id);
 const msTasks = (ms) => state.tasks.filter((t) => t.milestone_id === ms.id);
 const taskPct = (t) => t.status === "done" ? 100 : t.status === "backlog" ? 0 : Math.max(0, Math.min(100, Number(t.progress) || 0));
+// done / total of a milestone's tasks (all of them, not only the ones I can see)
+function msCounts(ms) {
+  const r = state.rollups?.milestone.get(ms.id);
+  if (r) return { done: r.done, total: r.total };
+  const ts = msTasks(ms);
+  return { done: ts.filter((t) => t.status === "done").length, total: ts.length };
+}
 function msProgress(ms) {
+  const r = state.rollups?.milestone.get(ms.id);
+  if (state.rollups) return r ? r.progress : 0;
   const ts = msTasks(ms);
   return ts.length ? Math.round(ts.reduce((a, t) => a + taskPct(t), 0) / ts.length) : 0;
 }
@@ -3287,14 +3312,14 @@ function renderMilestones() {
   $$("[data-ms]").forEach((c) => { c.onclick = () => openMilestone(c.dataset.ms); c.onkeydown = (e) => { if (e.key === "Enter") openMilestone(c.dataset.ms); }; });
 }
 function msCard(m, i = 0) {
-  const ts = msTasks(m), done = ts.filter((t) => t.status === "done").length, pct = msProgress(m);
+  const { done, total } = msCounts(m), pct = msProgress(m);
   const o = m.okr_id && okrById(m.okr_id);
   const ppl = m.members.map(profile).filter(Boolean);
   return `<article class="ms-card" data-ms="${m.id}" tabindex="0" role="button" style="--i:${Math.min(i, 12)}" aria-label="${esc(m.title)}">
     <div class="ms-top"><span class="ms-ic">${icon("flag")}</span><div class="grow"><h3>${esc(m.title)}</h3>${o ? `<span class="okr-chip">${icon("target", "sm")}<bdi>${esc(o.title)}</bdi>${Number(m.weight) ? ` · ${Number(m.weight)}%` : ""}</span>` : ""}</div></div>
     ${m.description ? `<p class="ms-desc">${esc(m.description)}</p>` : ""}
     ${pbar(pct, "lg")}
-    <div class="ms-meta"><span>${icon("check", "sm")}${tx("{d} من {n} مهمة", { d: done, n: ts.length })}</span>${msDue(m, pct)}</div>
+    <div class="ms-meta"><span>${icon("check", "sm")}${tx("{d} من {n} مهمة", { d: done, n: total })}</span>${msDue(m, pct)}</div>
     <div class="ms-foot"><span class="avatars">${ppl.slice(0, 5).map((x) => avatar(x, "sm")).join("")}${ppl.length > 5 ? `<span class="more">+${ppl.length - 5}</span>` : ""}</span></div>
   </article>`;
 }
@@ -3310,7 +3335,7 @@ function openMilestone(id) {
         ${manage ? `<button class="btn sm" id="ms-edit">${icon("edit", "sm")}${tx("تعديل")}</button><button class="btn sm ghost danger-text" id="ms-del" aria-label="${tx("حذف")}">${icon("trash", "sm")}</button>` : ""}</div>
       ${m.description ? `<p class="ms-desc">${esc(m.description)}</p>` : ""}
       <div class="ms-sum">${ring(pct, "var(--brand)")}<div class="grow">
-        <div class="ms-meta"><span>${icon("check", "sm")}${tx("{d} من {n} مهمة", { d: ts.filter((t) => t.status === "done").length, n: ts.length })}</span>${msDue(m, pct)}</div>
+        <div class="ms-meta"><span>${icon("check", "sm")}${tx("{d} من {n} مهمة", { d: msCounts(m).done, n: msCounts(m).total })}</span>${msDue(m, pct)}</div>
         <div class="ms-people">${m.members.map(profile).filter(Boolean).map((p) => `<span class="ms-person">${avatar(p, "sm")}${esc(p.full_name)}</span>`).join("")}</div>
       </div></div>
       <div class="ms-tasks-head"><h3>${icon("tasks", "sm")}${tx("المهام")}</h3><span class="grow"></span>
@@ -3323,7 +3348,8 @@ function openMilestone(id) {
           <span class="grow ms-t-title">${tnoHtml(t)}${esc(t.title)}</span>
           ${avatarsCell(t.assignees)}${pbar(taskPct(t))}
           ${canWorkOn(t) ? `<button class="icon-btn sm" data-unlink="${t.id}" title="${tx("فك الربط بالهدف المرحلي")}" aria-label="${tx("فك الربط بالهدف المرحلي")}">${icon("close", "sm")}</button>` : ""}
-        </div>`).join("") : `<p class="muted ms-none">${tx("مفيش مهام في الهدف المرحلي ده لسه.")}</p>`}</div>
+        </div>`).join("") : msCounts(m).total ? "" : `<p class="muted ms-none">${tx("مفيش مهام في الهدف المرحلي ده لسه.")}</p>`}
+        ${msCounts(m).total > ts.length ? `<p class="muted ms-none">${icon("lock", "sm")} ${tx("فيه {n} مهمة تانية لزمايلك في الهدف المرحلي ده مش ظاهرة ليك.", { n: msCounts(m).total - ts.length })}</p>` : ""}</div>
     </div>`, { label: m.title, wide: true });
   const reopen = () => { state.animate = false; route(); openMilestone(id); };
   $("#ms-new", ov).onclick = () => { closeModal(); openNewTask("backlog", null, { milestone: m.id }); };
@@ -3476,10 +3502,10 @@ function okrCard(o, i = 0) {
         ${ms.length && wsum !== 100 ? `<span class="w-warn">${icon("alert", "sm")}${tx("مجموع الأوزان {w}% مش 100%", { w: wsum })}${manage ? ` <button class="linkish" data-weights="${o.id}">${tx("ظبط الأوزان")}</button>` : ""}</span>` : ""}
         <span class="grow"></span>
         ${manage || o.members.includes(me) ? `<button class="btn sm" data-okr-ms="${o.id}">${icon("plus", "sm")}${tx("هدف مرحلي")}</button>` : ""}</div>
-      ${ms.length ? ms.map((m) => { const p = msProgress(m), ts = msTasks(m); return `
+      ${ms.length ? ms.map((m) => { const p = msProgress(m), c = msCounts(m); return `
         <div class="okr-ms-row" data-ms="${m.id}" role="button" tabindex="0">
           <span class="w-badge" title="${tx("الوزن")}">${Number(m.weight) || 0}%</span>
-          <span class="grow"><b>${esc(m.title)}</b><small>${tx("{d} من {n} مهمة", { d: ts.filter((t) => t.status === "done").length, n: ts.length })} · ${msDue(m, p)}</small></span>
+          <span class="grow"><b>${esc(m.title)}</b><small>${tx("{d} من {n} مهمة", { d: c.done, n: c.total })} · ${msDue(m, p)}</small></span>
           ${pbar(p)}
           <span class="contrib" title="${tx("نصيبه من الهدف")}">+${Math.round((Number(m.weight) || 0) * p / 100)}%</span>
         </div>`; }).join("") : `<p class="muted ms-none">${tx("مفيش أهداف مرحلية لسه.")}</p>`}
@@ -3705,7 +3731,7 @@ async function fillLeaderboard(animate) {
   const mineRow = people.find((x) => x.user_id === me);
   const ms = $("#my-score b");
   if (ms) ms.textContent = mineRow?.score === null || !mineRow ? "—" : mineRow.score + "%";
-  const canOpen = () => true; // everyone can view colleagues' tasks (read-only)
+  const canOpen = (uid) => canViewTasksOf(uid);
 
   const row = (x, i) => {
     const den = x.on_time + x.late + x.overdue, lv = levelOf(x.score);
@@ -3934,7 +3960,7 @@ function showPersonCard(el, pid = el.dataset.pid) {
   const me = state.me.id;
   const mgr = profile(p.manager_id);
   const team = descendants(p.id).length;
-  const canWork = true; // everyone can view colleagues' tasks (read-only)
+  const canWork = canViewTasksOf(p.id);
   const mine = canWork ? state.tasks.filter((t) => t.assignees.includes(p.id)) : [];
   const open = mine.filter((t) => t.status !== "done").length;
   const late = mine.filter(isOverdue).length;
@@ -6295,7 +6321,7 @@ function renderOrg() {
   const me = state.me.id;
   const roots = state.profiles.filter((p) => !p.manager_id || !profile(p.manager_id));
   const collapsed = state.orgCollapsed || (state.orgCollapsed = new Set());
-  const canSeeWork = () => true; // everyone can view colleagues' tasks (read-only)
+  const canSeeWork = (p) => canViewTasksOf(p.id);
   const levels = [];
 
   const node = (p, depth = 0) => {
