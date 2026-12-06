@@ -583,6 +583,9 @@ const coreDataSig = () => JSON.stringify([
   state.projects.map((p) => [p.id, p.updated_at || p.name, p.status, p.lead_id, p.position]),
   state.statuses.map((c) => [c.id, c.name, c.color, c.position]),
   state.profiles.map((p) => [p.id, p.updated_at || p.full_name, p.avatar_url]),
+  (state.okrs || []).map((o) => [o.id, o.updated_at, o.members.join(",")]),
+  (state.milestones || []).map((m) => [m.id, m.updated_at, m.members.join(",")]),
+  (state.deliverables || []).map((d) => [d.id, d.updated_at, d.weight]),
 ]);
 function coreReload(force = false) {
   clearTimeout(reloadTimer);
@@ -649,7 +652,7 @@ function subscribe() {
     }],
     ["notifs", (ch) => {
       ch.on("postgres_changes", { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${me}` }, async (payload) => {
-        if (["assigned", "completed", "comment", "mention", "delete_request", "delete_decision"].includes(payload.new?.type)) coreReload();
+        if (["assigned", "completed", "comment", "mention", "delete_request", "delete_decision", "okr", "milestone"].includes(payload.new?.type)) coreReload();
         await loadNotifs();
         renderBell(true);
         const n = payload.new && state.notifs.find((x) => x.id === payload.new.id);
@@ -2448,6 +2451,8 @@ function notifText(n) {
     case "due_soon": return tx("موعد تسليم {title} بكرة", { title });
     case "mention": return tx("{actor} عمل لك منشن في {title}", { actor, title });
     case "delete_request": return tx("{actor} طالب يحذف {title} — وافق أو ارفض", { actor, title }) + (n.data?.reason ? ` — ${esc(n.data.reason)}` : "");
+    case "okr": return tx("{actor} حط لك هدف جديد {title}", { actor, title });
+    case "milestone": return tx("{actor} ضافك على الهدف المرحلي {title}", { actor, title });
     case "delete_decision": return n.data?.approved ? tx("{actor} وافق على حذف {title}", { actor, title }) : tx("{actor} رفض حذف {title}", { actor, title });
     case "absent": return tx("اتسجلت غايب عن استاند أب {day} ({pts} نقاط)", { day: `<b>${esc(n.data?.day ? fmtDayShort(n.data.day) : "")}</b>`, pts: PTS.absent });
     case "thanks": return tx("{actor} اداك {pts} نقطة شكر", { actor, pts: `<b>+${esc(n.data?.points ?? "")}</b>` }) + (n.data?.reason ? ` — ${esc(n.data.reason)}` : "");
@@ -2479,7 +2484,7 @@ function toggleNotifPanel(refresh = false) {
     <div class="np-list">${items.length ? items.map((n) => {
       const actor = profile(n.actor_id);
       return `<button class="np-item ${n.read_at ? "" : "unread"}" data-n="${n.id}">
-        <span class="np-ico t-${n.type}">${actor ? avatar(actor, "sm") : icon(n.type === "due_soon" ? "clock" : n.type === "absent" ? "calendar" : n.type === "thanks" ? "trophy" : "bell", "sm")}</span>
+        <span class="np-ico t-${n.type}">${actor ? avatar(actor, "sm") : icon(n.type === "due_soon" ? "clock" : n.type === "absent" ? "calendar" : n.type === "thanks" ? "trophy" : n.type === "okr" ? "target" : n.type === "milestone" ? "flag" : "bell", "sm")}</span>
         <span class="np-body"><span class="np-text">${notifText(n)}</span>
           ${n.type === "comment" && n.data?.excerpt ? `<span class="np-ex">${esc(n.data.excerpt)}</span>` : ""}
           <small>${timeAgo(n.created_at)}</small></span>
@@ -2501,7 +2506,9 @@ function toggleNotifPanel(refresh = false) {
       n.read_at = new Date().toISOString(); renderBell();
       sb.from("notifications").update({ read_at: n.read_at }).eq("id", n.id).then(() => {});
     }
-    if (n && (n.type === "absent" || n.type === "thanks")) { state.att.tab = "me"; location.hash = "#/attendance"; if (currentRoute().page === "attendance") route(); }
+    if (n && n.type === "okr") { state.okrTab = "mine"; state.okrQ = ""; location.hash = "#/okrs"; if (currentRoute().page === "okrs") route(); }
+    else if (n && n.type === "milestone") { if (msById(n.data?.milestone_id)) openMilestone(n.data.milestone_id); else location.hash = "#/milestones"; }
+    else if (n && (n.type === "absent" || n.type === "thanks")) { state.att.tab = "me"; location.hash = "#/attendance"; if (currentRoute().page === "attendance") route(); }
     else if (n?.task_id && findTask(n.task_id)) openTask(n.task_id);
     else toast("المهمة دي مبقتش موجودة", true);
   });
@@ -3914,6 +3921,13 @@ function homeAttentionHtml() {
     else if (n.type === "comment") add(t, "n", "chat", "warn", tx("{name} علّق", { name: who }), n.data?.excerpt ? esc(n.data.excerpt) : "", n.id);
     else add(t, "n", "inbox", "ok", tx("{name} أسندها لك", { name: who }), "", n.id);
   });
+  (state.notifs || []).filter((n) => !n.read_at && (n.type === "okr" || n.type === "milestone") && new Date(n.created_at) > fresh).forEach((n) => {
+    const who = esc(profile(n.actor_id)?.full_name || tx("حد من الفريق")), okr = n.type === "okr";
+    items.push(`<button class="at-item at-brand" data-goto="${okr ? "#/okrs" : "#/milestones"}" data-nid="${n.id}" ${okr ? "" : `data-ms-open="${esc(n.data?.milestone_id || "")}"`}>
+      <span class="at-ico">${icon(okr ? "target" : "flag", "sm")}</span>
+      <span class="at-body"><small>${okr ? tx("{name} حط لك هدف جديد", { name: who }) : tx("{name} ضافك على هدف مرحلي", { name: who })}</small><b>${esc(n.data?.title || "")}</b></span>
+      ${icon("chev", "sm")}</button>`);
+  });
   state.tasks.filter((t) => t.status === "blocked" && t.assignees.includes(me)).forEach((t) => add(t, "blk", "pause", "bad", tx("متوقفة — شوف إيه اللي موقفها")));
   return `<section class="lb-card hm-card">
     <header class="hm-head"><h2>${icon("bell")}<span>${tx("محتاج منك")}</span>${items.length ? `<span class="wk-n">${items.length}</span>` : ""}</h2></header>
@@ -3965,6 +3979,13 @@ function renderHome() {
     const n = b.dataset.nid && state.notifs.find((x) => x.id === b.dataset.nid);
     if (n && !n.read_at) { n.read_at = new Date().toISOString(); renderBell(); sb.from("notifications").update({ read_at: n.read_at }).eq("id", n.id).then(() => {}); }
     openTask(b.dataset.open);
+  });
+  $$("[data-goto]").forEach((b) => b.onclick = () => {
+    const n = state.notifs.find((x) => x.id === b.dataset.nid);
+    if (n && !n.read_at) { n.read_at = new Date().toISOString(); renderBell(); sb.from("notifications").update({ read_at: n.read_at }).eq("id", n.id).then(() => {}); }
+    if (b.dataset.msOpen && msById(b.dataset.msOpen)) return openMilestone(b.dataset.msOpen);
+    if (b.dataset.goto === "#/okrs") { state.okrTab = "mine"; state.okrQ = ""; }
+    location.hash = b.dataset.goto;
   });
   loadPoints(30).then((rows) => { const r = rows.find((x) => x.user_id === me.id); const b = $("#my-score b"); if (b) b.textContent = r ? r.points : "0"; }).catch(() => {});
   wirePushPrompt();
