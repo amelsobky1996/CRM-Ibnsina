@@ -3759,6 +3759,34 @@ function homeGoalsHtml() {
   </section>`;
 }
 
+// things waiting on me: reviews, delete requests, unread mentions/comments/assignments, my blocked tasks
+function homeAttentionHtml() {
+  const me = state.me.id, seen = new Set(), items = [];
+  const add = (t, kind, ic, tone, label, extra = "", nid = "") => {
+    if (!t || seen.has(kind + t.id)) return; seen.add(kind + t.id);
+    items.push(`<button class="at-item at-${tone}" data-open="${t.id}" ${nid ? `data-nid="${nid}"` : ""}>
+      <span class="at-ico">${icon(ic, "sm")}</span>
+      <span class="at-body"><small>${label}</small><b>${esc(t.title)}</b>${extra ? `<span class="at-ex">${extra}</span>` : ""}</span>
+      ${icon("chev", "sm")}</button>`);
+  };
+  (state.delReqs || []).forEach((r) => { const t = findTask(r.task_id); if (t && r.requested_by !== me && (state.me.is_admin || t.created_by === me)) add(t, "del", "trash", "bad", tx("{name} طالب يحذفها — وافق أو ارفض", { name: esc(profile(r.requested_by)?.full_name || "") }), r.reason ? esc(r.reason) : ""); });
+  state.tasks.filter((t) => t.status === "review" && canManageTask(t) && !t.assignees.includes(me)).forEach((t) => add(t, "rev", "eye", "brand", tx("مستنية مراجعتك")));
+  const fresh = Date.now() - 14 * 86400000;
+  (state.notifs || []).filter((n) => !n.read_at && ["mention", "comment", "assigned"].includes(n.type) && new Date(n.created_at) > fresh).forEach((n) => {
+    const t = n.task_id && findTask(n.task_id); if (!t || t.status === "done") return;
+    const who = esc(profile(n.actor_id)?.full_name || tx("حد من الفريق"));
+    if (n.type === "mention") add(t, "n", "at", "warn", tx("{name} عمل لك منشن", { name: who }), "", n.id);
+    else if (n.type === "comment") add(t, "n", "chat", "warn", tx("{name} علّق", { name: who }), n.data?.excerpt ? esc(n.data.excerpt) : "", n.id);
+    else add(t, "n", "inbox", "ok", tx("{name} أسندها لك", { name: who }), "", n.id);
+  });
+  state.tasks.filter((t) => t.status === "blocked" && t.assignees.includes(me)).forEach((t) => add(t, "blk", "pause", "bad", tx("متوقفة — شوف إيه اللي موقفها")));
+  return `<section class="lb-card hm-card">
+    <header class="hm-head"><h2>${icon("bell")}<span>${tx("محتاج منك")}</span>${items.length ? `<span class="wk-n">${items.length}</span>` : ""}</h2></header>
+    ${items.length ? `<div class="at-list">${items.slice(0, 8).join("")}</div>${items.length > 8 ? `<p class="meta wk-foot">${tx("+{n} كمان", { n: items.length - 8 })}</p>` : ""}`
+      : `<div class="hm-empty">${icon("check")}<b>${tx("مفيش حاجة مستنياك. كله تمام!")}</b></div>`}
+  </section>`;
+}
+
 function renderHome() {
   const me = state.me, first = me.full_name.split(" ")[0];
   const mine = state.tasks.filter((t) => t.assignees.includes(me.id));
@@ -3788,6 +3816,7 @@ function renderHome() {
     </div>
     <div class="home-grid">
       <div class="home-main">
+        ${homeAttentionHtml()}
         ${homeWeekHtml(myOpen)}
         ${homeGoalsHtml()}
       </div>
@@ -3797,7 +3826,11 @@ function renderHome() {
     </div>`;
 
   $("#home-new").onclick = () => openNewTask();
-  $$("[data-open]").forEach((b) => b.onclick = () => openTask(b.dataset.open));
+  $$("[data-open]").forEach((b) => b.onclick = () => {
+    const n = b.dataset.nid && state.notifs.find((x) => x.id === b.dataset.nid);
+    if (n && !n.read_at) { n.read_at = new Date().toISOString(); renderBell(); sb.from("notifications").update({ read_at: n.read_at }).eq("id", n.id).then(() => {}); }
+    openTask(b.dataset.open);
+  });
   loadPoints(30).then((rows) => { const r = rows.find((x) => x.user_id === me.id); const b = $("#my-score b"); if (b) b.textContent = r ? r.points : "0"; }).catch(() => {});
   wirePushPrompt();
 }
