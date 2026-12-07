@@ -7453,8 +7453,40 @@ function renderTeam() {
 /* =====================================================================
    Org chart
    ===================================================================== */
+// org chart by teams (DB v36): the company → each team → its manager → the members
+function orgTeamsHtml(collapsed, levels) {
+  const me = state.me.id;
+  const card = (p) => {
+    const see = canViewTasksOf(p.id);
+    const open = see ? state.tasks.filter((t) => t.assignees.includes(p.id) && t.status !== "done").length : null;
+    const late = see ? state.tasks.filter((t) => t.assignees.includes(p.id) && isOverdue(t)).length : 0;
+    const stats = [open !== null ? `<span title="${tx("مهام مفتوحة")}">${icon("inbox", "sm")}${open}</span>` : "", late ? `<span class="bad" title="${tx("متأخرة")}">${icon("flame", "sm")}${late}</span>` : ""].join("");
+    return `<div class="org-card ${p.id === me ? "me" : ""} ${p.active ? "" : "inactive"} ${see ? "link" : ""}" data-person="${p.id}" ${see ? 'tabindex="0" role="link"' : ""} dir="${LANG === "en" ? "ltr" : "rtl"}">
+      ${p.id === me ? `<span class="me-tag">${p.gender === "female" ? "أنتِ" : "أنت"}</span>` : ""}
+      ${avatar(p, "lg")}<b>${esc(p.full_name)}</b><small>${esc(p.job_title || "—")}</small>${stats ? `<div class="org-stats">${stats}</div>` : ""}</div>`;
+  };
+  const byName = (a, b) => a.full_name.localeCompare(b.full_name, "ar");
+  const group = (key, name, color, mgr, members) => {
+    const rest = members.filter((p) => p.id !== mgr?.id).sort(byName);
+    const isCol = collapsed.has(key) && members.length;
+    (levels[1] = levels[1] || []).push(key);
+    const inner = mgr ? `<li>${card(mgr)}${rest.length ? `<ul>${rest.map((p) => `<li>${card(p)}</li>`).join("")}</ul>` : ""}</li>` : rest.map((p) => `<li>${card(p)}</li>`).join("");
+    return `<li class="${isCol ? "collapsed" : ""}">
+      <div class="org-team" style="--tc:${esc(color)}" dir="${LANG === "en" ? "ltr" : "rtl"}"><span class="team-dot"></span><b>${esc(name)}</b><small>${tx("{n} عضو", { n: members.length })}${mgr ? ` · ${tx("المدير: {name}", { name: esc(mgr.full_name) })}` : ""}</small></div>
+      ${members.length ? `<button class="org-toggle" data-toggle="${key}" data-count="${members.length}" aria-expanded="${!isCol}">${isCol ? `+${members.length}` : "−"}</button><ul>${inner}</ul>` : ""}
+    </li>`;
+  };
+  const people = state.profiles.filter((p) => p.active);
+  const teams = [...state.teams].sort((a, b) => a.name.localeCompare(b.name, "ar"));
+  const none = people.filter((p) => !p.team_id || !teamById(p.team_id));
+  levels[0] = [1];
+  return `<li><div class="org-team org-root" dir="${LANG === "en" ? "ltr" : "rtl"}"><b>Ibnsina Pharma</b><small>${tx("{n} تيم · {m} موظف", { n: teams.length, m: people.length })}</small></div>
+    <ul>${teams.map((t) => group(t.id, t.name, t.color, profile(t.manager_id), people.filter((p) => p.team_id === t.id))).join("")}
+      ${none.length ? group("none", tx("من غير تيم"), "#94A3B8", null, none) : ""}</ul></li>`;
+}
 function renderOrg() {
   const me = state.me.id;
+  const byTeams = state.teamsReady && state.teams.length > 0;
   const roots = state.profiles.filter((p) => !p.manager_id || !profile(p.manager_id));
   const collapsed = state.orgCollapsed || (state.orgCollapsed = new Set());
   const canSeeWork = (p) => canViewTasksOf(p.id);
@@ -7486,12 +7518,12 @@ function renderOrg() {
         <ul>${kids.map((k) => node(k, depth + 1)).join("")}</ul>` : ""}
     </li>`;
   };
-  const treeHtml = roots.map((r) => node(r)).join("");
+  const treeHtml = byTeams ? orgTeamsHtml(collapsed, levels) : roots.map((r) => node(r)).join("");
   const managers = state.profiles.filter((p) => (state.children.get(p.id) || []).length).length;
 
   $("#view").innerHTML = `
     <div class="page-head hero">
-      <div><h1>الهيكل التنظيمي</h1><p>${tx("{n} موظف · {m} مدير · {l} مستويات", { n: state.profiles.length, m: managers, l: levels.length })}</p></div>
+      <div><h1>الهيكل التنظيمي</h1><p>${byTeams ? tx("{n} تيم · {m} موظف", { n: state.teams.length, m: state.profiles.filter((p) => p.active).length }) : tx("{n} موظف · {m} مدير · {l} مستويات", { n: state.profiles.length, m: managers, l: levels.length })}</p></div>
       <div class="org-tools">
         <button class="btn sm" id="org-expand">${icon("expand", "sm")}فتح الكل</button>
         <button class="btn sm" id="org-collapse">${icon("collapse", "sm")}طي الكل</button>
@@ -7527,10 +7559,11 @@ function renderOrg() {
     li.classList.toggle("collapsed", nowCol);
     nowCol ? collapsed.add(id) : collapsed.delete(id);
     b.setAttribute("aria-expanded", String(!nowCol));
-    b.textContent = nowCol ? `+${descendants(id).length}` : "−";
+    b.textContent = nowCol ? `+${b.dataset.count || descendants(id).length}` : "−";
   });
   $("#org-expand").onclick = () => { collapsed.clear(); state.animate = true; route(); };
   $("#org-collapse").onclick = () => {
+    if (byTeams) { state.teams.forEach((t) => collapsed.add(t.id)); collapsed.add("none"); state.animate = true; return route(); }
     roots.forEach((r) => (state.children.get(r.id) || []).forEach((k) => { if ((state.children.get(k.id) || []).length) collapsed.add(k.id); }));
     state.animate = true; route();
   };

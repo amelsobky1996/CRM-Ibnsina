@@ -3189,3 +3189,11 @@ html[data-theme="dark"] .w-badge { color: #C6B0F5; }
 .ho-note { border-color: color-mix(in srgb, var(--warn) 40%, var(--line-2)); }
 .att-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .al-date .team-chip { margin: 3px 0; align-self: flex-start; }
+
+/* ---------- org chart by teams ---------- */
+.org-team { display: inline-flex; flex-direction: column; align-items: center; gap: 3px; padding: 12px 18px; min-width: 170px; border-radius: 16px; background: color-mix(in srgb, var(--tc, var(--brand)) 10%, var(--card)); border: 2px solid color-mix(in srgb, var(--tc, var(--brand)) 45%, transparent); position: relative; }
+.org-team b { font-size: 16px; color: color-mix(in srgb, var(--tc, var(--brand)) 75%, var(--ink)); display: flex; align-items: center; gap: 6px; }
+.org-team small { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.org-team .team-dot { position: absolute; top: 10px; inset-inline-start: 10px; }
+.org-root { --tc: var(--brand); background: linear-gradient(180deg, var(--brand-hi, var(--brand)), var(--brand)); border-color: transparent; }
+.org-root b, .org-root small { color: #fff; }
