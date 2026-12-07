@@ -3978,6 +3978,7 @@ function renderOneOnOne() {
   const n = $("#oo-new"); if (n) n.onclick = () => openOOSeries();
   $$("[data-ptab]").forEach((b) => b.onclick = () => { state.ooTab = b.dataset.ptab; state.animate = true; renderOneOnOne(); });
   $$("[data-oo-m]").forEach((b) => b.onclick = () => openOOMeeting(b.dataset.ooM));
+  requestAnimationFrame(() => placeTabPill($("#view")));
   const mp = currentRoute().params.get("m");
   if (mp && !$("#modal-root").innerHTML) { history.replaceState(null, "", "#/oneonone"); if (ooMeeting(mp)) openOOMeeting(mp); }
 }
