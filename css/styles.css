@@ -3146,3 +3146,46 @@ html[data-theme="dark"] .w-badge { color: #C6B0F5; }
   .tpl-q { grid-template-columns: 1fr 34px; } .tpl-q select { grid-column: 1; }
   .oo-act { flex-wrap: wrap; }
 }
+
+/* ---------- v36: teams, requests between teams, cancelled tasks ---------- */
+.team-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; padding: 1px 9px; border-radius: 99px; background: color-mix(in srgb, var(--tc) 13%, var(--card)); color: color-mix(in srgb, var(--tc) 80%, var(--ink)); white-space: nowrap; vertical-align: middle; }
+.team-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--tc); }
+.proj-top h3 + .team-chip { margin: 2px 0 4px; }
+.team-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.team-card { position: relative; border: 1px solid var(--line-2); border-radius: 18px; padding: 16px; background: var(--card); display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+.team-card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 4px; background: var(--tc); }
+.team-card header { display: flex; align-items: center; gap: 8px; }
+.team-card header h3 { margin: 0; font-size: 17px; flex: 1; }
+.team-dot { width: 12px; height: 12px; border-radius: 4px; background: var(--tc); flex: none; }
+.team-mgr { display: flex; gap: 8px; align-items: center; }
+.team-mgr small { display: block; font-size: 11.5px; color: var(--ink-3); }
+.team-mem { display: flex; align-items: center; flex-wrap: wrap; gap: 0; }
+.team-mem .team-p { margin-inline-end: -6px; } .team-mem .team-p .avatar { box-shadow: 0 0 0 2px var(--card); }
+.team-mem small { margin-inline-start: 14px; color: var(--ink-3); font-size: 12.5px; }
+.team-meta { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-2); }
+.team-meta span { display: inline-flex; gap: 5px; align-items: center; }
+.team-none { margin-top: 16px; } .team-none-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.ho-list { display: flex; flex-direction: column; gap: 10px; }
+.ho-card { border: 1px solid var(--line-2); border-radius: 16px; padding: 12px 14px; background: var(--card); display: flex; flex-direction: column; gap: 8px; }
+.ho-card.s-pending, .ho-card.s-escalated { border-color: color-mix(in srgb, var(--warn) 45%, var(--line-2)); }
+.ho-card.s-rejected { border-color: color-mix(in srgb, var(--danger) 35%, var(--line-2)); }
+.ho-card header { display: flex; gap: 10px; align-items: center; }
+.ho-title { flex: 1; font-size: 15px; cursor: pointer; unicode-bidi: plaintext; text-align: start; }
+.ho-title:hover { color: var(--brand); }
+.ho-st { font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 99px; background: var(--card-2); color: var(--ink-2); white-space: nowrap; }
+.s-pending .ho-st, .s-escalated .ho-st { background: color-mix(in srgb, var(--warn) 15%, var(--card)); color: var(--warn); }
+.s-accepted .ho-st { background: color-mix(in srgb, var(--ok) 13%, var(--card)); color: var(--ok); }
+.s-rejected .ho-st { background: color-mix(in srgb, var(--danger) 13%, var(--card)); color: var(--danger); }
+.ho-route { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+.ho-route > span { display: inline-flex; gap: 6px; align-items: center; }
+.ho-arrow { color: var(--ink-3); } [dir="rtl"] .ho-arrow .i { transform: scaleX(-1); }
+.ho-reason { margin: 0; font-size: 13px; padding: 6px 10px; border-radius: 10px; background: var(--card-2); }
+.ho-reason.bad { background: color-mix(in srgb, var(--danger) 7%, var(--card)); }
+.ho-reason small { color: var(--ink-3); }
+.ho-card footer { display: flex; gap: 8px; align-items: center; } .ho-card footer .grow { flex: 1; }
+.req-chip, .cancel-why { display: inline-flex; gap: 4px; align-items: center; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px; margin-inline-start: 6px; vertical-align: middle; }
+.req-chip { background: color-mix(in srgb, var(--warn) 14%, var(--card)); color: var(--warn); }
+.cancel-why { background: color-mix(in srgb, var(--danger) 10%, var(--card)); color: var(--danger); max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ho-note { border-color: color-mix(in srgb, var(--warn) 40%, var(--line-2)); }
+.att-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.al-date .team-chip { margin: 3px 0; align-self: flex-start; }
