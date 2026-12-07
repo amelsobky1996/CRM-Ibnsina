@@ -7461,6 +7461,8 @@ function renderTeam() {
 /* =====================================================================
    Org chart
    ===================================================================== */
+// someone with no team shows in the team of their direct manager (or the nearest manager above who has one)
+const chartTeam = (p) => { let x = p, n = 0; while (x && n++ < 20) { if (x.team_id && teamById(x.team_id)) return x.team_id; x = profile(x.manager_id); } return null; };
 // org chart by teams (DB v36): the company → each team → its manager → the members
 function orgTeamsHtml(collapsed, levels) {
   const me = state.me.id;
@@ -7475,7 +7477,8 @@ function orgTeamsHtml(collapsed, levels) {
   };
   const byName = (a, b) => a.full_name.localeCompare(b.full_name, "ar");
   const people = state.profiles.filter((p) => p.active);
-  const membersOf = (tid) => people.filter((p) => p.team_id === tid);
+  // someone with no team shows in the team of their direct manager (or the nearest manager above who has one)
+  const membersOf = (tid) => people.filter((p) => chartTeam(p) === tid);
   // a team box → its manager → the members and the teams under it (DB v37)
   const group = (key, name, color, mgr, members, subs = [], depth = 0) => {
     const rest = members.filter((p) => p.id !== mgr?.id).sort(byName);
@@ -7493,7 +7496,7 @@ function orgTeamsHtml(collapsed, levels) {
   const tops = state.teams.filter((t) => !t.parent_id || !teamById(t.parent_id)).sort((a, b) => a.name.localeCompare(b.name, "ar"));
   // people with no team stay out of the chart
   levels[0] = [1];
-  return `<li><div class="org-team org-root" dir="${LANG === "en" ? "ltr" : "rtl"}"><b>Ibnsina Pharma</b><small>${tx("{n} تيم · {m} موظف", { n: state.teams.length, m: people.filter((p) => p.team_id && teamById(p.team_id)).length })}</small></div>
+  return `<li><div class="org-team org-root" dir="${LANG === "en" ? "ltr" : "rtl"}"><b>Ibnsina Pharma</b><small>${tx("{n} تيم · {m} موظف", { n: state.teams.length, m: people.filter((p) => chartTeam(p)).length })}</small></div>
     <ul>${tops.map((t) => group(t.id, t.name, t.color, profile(t.manager_id), membersOf(t.id), subTeams(t.id).sort((a, b) => a.name.localeCompare(b.name, "ar")))).join("")}</ul></li>`;
 }
 function renderOrg() {
@@ -7535,7 +7538,7 @@ function renderOrg() {
 
   $("#view").innerHTML = `
     <div class="page-head hero">
-      <div><h1>الهيكل التنظيمي</h1><p>${byTeams ? tx("{n} تيم · {m} موظف", { n: state.teams.length, m: state.profiles.filter((p) => p.active && p.team_id && teamById(p.team_id)).length }) : tx("{n} موظف · {m} مدير · {l} مستويات", { n: state.profiles.length, m: managers, l: levels.length })}</p></div>
+      <div><h1>الهيكل التنظيمي</h1><p>${byTeams ? tx("{n} تيم · {m} موظف", { n: state.teams.length, m: state.profiles.filter((p) => p.active && chartTeam(p)).length }) : tx("{n} موظف · {m} مدير · {l} مستويات", { n: state.profiles.length, m: managers, l: levels.length })}</p></div>
       <div class="org-tools">
         <button class="btn sm" id="org-expand">${icon("expand", "sm")}فتح الكل</button>
         <button class="btn sm" id="org-collapse">${icon("collapse", "sm")}طي الكل</button>
