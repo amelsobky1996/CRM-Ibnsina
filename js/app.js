@@ -74,6 +74,7 @@ const ICONS = {
   download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
   printer: '<path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
   trophy: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',
+  meet: '<path d="M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M2.5 19c.6-3 2.8-5 5.5-5s4.9 2 5.5 5M13.5 14.3c.8-.2 1.6-.3 2.5-.3 2.7 0 4.9 2 5.5 5"/>',
   chart: '<path d="M4 20h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/>',
   box: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>',
@@ -504,7 +505,7 @@ async function boot(userId) {
     if (!state.me) throw new Error("لا يوجد ملف موظف مرتبط بهذا الحساب");
     if (!state.me.active) return logout("الحساب ده موقوف. كلّم مديرك.");
     syncPrefsFromProfile();
-    await Promise.all([loadTasks(), loadProjects(), loadStatuses(), loadNotifs(), loadMessages(), loadAttMeta(), loadGroups().catch((e) => console.error(e)), loadPlans().catch((e) => console.error(e))]);
+    await Promise.all([loadTasks(), loadProjects(), loadStatuses(), loadNotifs(), loadMessages(), loadAttMeta(), loadGroups().catch((e) => console.error(e)), loadPlans().catch((e) => console.error(e)), loadOO().catch((e) => console.error(e))]);
     renderShell();
     subscribe();
     syncPush();
@@ -586,13 +587,14 @@ const coreDataSig = () => JSON.stringify([
   (state.okrs || []).map((o) => [o.id, o.updated_at, o.members.join(",")]),
   (state.milestones || []).map((m) => [m.id, m.updated_at, m.members.join(",")]),
   (state.deliverables || []).map((d) => [d.id, d.updated_at, d.weight]),
+  ooSig(),
 ]);
 function coreReload(force = false) {
   clearTimeout(reloadTimer);
   reloadTimer = setTimeout(async () => {
     if (!state.me) return;
     const before = coreDataSig();
-    try { await Promise.all([loadProfiles(), loadTasks(), loadProjects(), loadStatuses(), loadPlans().catch(() => {})]); }
+    try { await Promise.all([loadProfiles(), loadTasks(), loadProjects(), loadStatuses(), loadPlans().catch(() => {}), loadOO().catch(() => {})]); }
     catch (e) { console.error(e); return; }
     tasksSig = null;
     if (coreDataSig() === before && !force) return; // nothing changed: don't disturb the page
@@ -652,7 +654,7 @@ function subscribe() {
     }],
     ["notifs", (ch) => {
       ch.on("postgres_changes", { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${me}` }, async (payload) => {
-        if (["assigned", "completed", "comment", "mention", "delete_request", "delete_decision", "okr", "milestone"].includes(payload.new?.type)) coreReload();
+        if (["assigned", "completed", "comment", "mention", "delete_request", "delete_decision", "okr", "milestone", "one_on_one"].includes(payload.new?.type)) coreReload();
         await loadNotifs();
         renderBell(true);
         const n = payload.new && state.notifs.find((x) => x.id === payload.new.id);
@@ -661,7 +663,7 @@ function subscribe() {
       ch.on("postgres_changes", { event: "UPDATE", schema: "public", table: "notifications", filter: `user_id=eq.${me}` }, async () => { await loadNotifs(); renderBell(); });
     }],
     ["core", (ch) => {
-      for (const table of ["tasks", "task_assignees", "task_links", "profiles", "projects", "task_statuses", "task_delete_requests", ...(state.plansReady ? ["milestones", "milestone_members", "okrs", "okr_members", "deliverables"] : [])])
+      for (const table of ["tasks", "task_assignees", "task_links", "profiles", "projects", "task_statuses", "task_delete_requests", ...(state.plansReady ? ["milestones", "milestone_members", "okrs", "okr_members", "deliverables"] : []), ...(state.oo?.ready ? ["oo_meetings", "oo_agenda", "oo_actions", "oo_series"] : [])])
         ch.on("postgres_changes", { event: "*", schema: "public", table }, reload);
     }],
     ["att", (ch) => {
@@ -960,7 +962,7 @@ function renderNav() {
   if (!$("#nav")) return;
   const r = currentRoute();
   const myOpen = state.tasks.filter((t) => t.assignees.includes(state.me.id) && t.status !== "done").length;
-  const items = [["home", "الرئيسية", "home"], ["tasks", "المهام", "tasks", myOpen], ...(state.plansReady ? [["milestones", "الأهداف المرحلية", "flag"], ["okrs", "الأهداف", "target"]] : []), ["chat", "المحادثات", "chat", "chat"], ["projects", "المشاريع", "projects"], ["weekly", "التقرير الأسبوعي", "report"], ["performance", "الأداء", "chart"], ["attendance", "الحضور والنقاط", "trophy"]];
+  const items = [["home", "الرئيسية", "home"], ["tasks", "المهام", "tasks", myOpen], ...(state.plansReady ? [["milestones", "الأهداف المرحلية", "flag"], ["okrs", "الأهداف", "target"]] : []), ["chat", "المحادثات", "chat", "chat"], ["projects", "المشاريع", "projects"], ["weekly", "التقرير الأسبوعي", "report"], ["performance", "الأداء", "chart"], ["oneonone", "الاجتماعات الفردية", "meet"], ["attendance", "الحضور والنقاط", "trophy"]];
   if (isManager()) items.push(["reports", "التقارير", "report"]);
   if (isManager()) items.push(["team", "أداء الفريق", "team"]);
   items.push(["org", "الهيكل التنظيمي", "org"]);
@@ -1157,6 +1159,7 @@ function route() {
   else if (page === "weekly") renderWeekly();
   else if (page === "home") renderHome();
   else if (page === "performance") renderPerformance();
+  else if (page === "oneonone") renderOneOnOne();
   else if (page === "reports" && isManager()) renderReports();
   else if (page === "projects") renderProjects();
   else if (page === "milestones") renderMilestones();
@@ -2452,6 +2455,17 @@ function notifText(n) {
     case "mention": return tx("{actor} عمل لك منشن في {title}", { actor, title });
     case "delete_request": return tx("{actor} طالب يحذف {title} — وافق أو ارفض", { actor, title }) + (n.data?.reason ? ` — ${esc(n.data.reason)}` : "");
     case "okr": return tx("{actor} حط لك هدف جديد {title}", { actor, title });
+    case "kudos": return tx("{actor} شكرك", { actor }) + (n.data?.reason ? ` — ${esc(n.data.reason)}` : "");
+    case "one_on_one": { const at = n.data?.at ? `<b>${esc(new Date(n.data.at).toLocaleString(LOCALE(), { weekday: "long", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }))}</b>` : "";
+      switch (n.data?.kind) {
+        case "scheduled": return tx("{actor} حدد معاك اجتماع فردي، أول مرة {at}", { actor, at });
+        case "done": return tx("خلص الاجتماع الفردي مع {actor} — {n} نقطة متفق عليها", { actor, n: `<b>${esc(n.data?.actions ?? 0)}</b>` });
+        case "day": return tx("اجتماعك الفردي مع {actor} {at} — ضيف نقطك", { actor, at });
+        case "hour": return tx("اجتماعك الفردي مع {actor} كمان أقل من ساعة", { actor });
+        case "moved": return tx("{actor} غيّر ميعاد الاجتماع الفردي لـ {at}", { actor, at });
+        case "cancelled": return tx("{actor} لغى الاجتماع الفردي بتاع {at}", { actor, at });
+        default: return tx("اجتماع فردي");
+      } }
     case "milestone": return tx("{actor} ضافك على الهدف المرحلي {title}", { actor, title });
     case "delete_decision": return n.data?.approved ? tx("{actor} وافق على حذف {title}", { actor, title }) : tx("{actor} رفض حذف {title}", { actor, title });
     case "absent": return tx("اتسجلت غايب عن استاند أب {day} ({pts} نقاط)", { day: `<b>${esc(n.data?.day ? fmtDayShort(n.data.day) : "")}</b>`, pts: PTS.absent });
@@ -2484,7 +2498,7 @@ function toggleNotifPanel(refresh = false) {
     <div class="np-list">${items.length ? items.map((n) => {
       const actor = profile(n.actor_id);
       return `<button class="np-item ${n.read_at ? "" : "unread"}" data-n="${n.id}">
-        <span class="np-ico t-${n.type}">${actor ? avatar(actor, "sm") : icon(n.type === "due_soon" ? "clock" : n.type === "absent" ? "calendar" : n.type === "thanks" ? "trophy" : n.type === "okr" ? "target" : n.type === "milestone" ? "flag" : "bell", "sm")}</span>
+        <span class="np-ico t-${n.type}">${actor ? avatar(actor, "sm") : icon(n.type === "due_soon" ? "clock" : n.type === "absent" ? "calendar" : n.type === "thanks" ? "trophy" : n.type === "okr" ? "target" : n.type === "milestone" ? "flag" : n.type === "one_on_one" ? "meet" : n.type === "kudos" ? "trophy" : "bell", "sm")}</span>
         <span class="np-body"><span class="np-text">${notifText(n)}</span>
           ${n.type === "comment" && n.data?.excerpt ? `<span class="np-ex">${esc(n.data.excerpt)}</span>` : ""}
           <small>${timeAgo(n.created_at)}</small></span>
@@ -2506,7 +2520,9 @@ function toggleNotifPanel(refresh = false) {
       n.read_at = new Date().toISOString(); renderBell();
       sb.from("notifications").update({ read_at: n.read_at }).eq("id", n.id).then(() => {});
     }
-    if (n && n.type === "okr") { state.okrTab = "mine"; state.okrQ = ""; location.hash = "#/okrs"; if (currentRoute().page === "okrs") route(); }
+    if (n && n.type === "one_on_one") { location.hash = "#/oneonone?m=" + (n.data?.meeting_id || ""); if (currentRoute().page === "oneonone") renderOneOnOne(); }
+    else if (n && n.type === "kudos") { /* nothing to open */ }
+    else if (n && n.type === "okr") { state.okrTab = "mine"; state.okrQ = ""; location.hash = "#/okrs"; if (currentRoute().page === "okrs") route(); }
     else if (n && n.type === "milestone") { if (msById(n.data?.milestone_id)) openMilestone(n.data.milestone_id); else location.hash = "#/milestones"; }
     else if (n && (n.type === "absent" || n.type === "thanks")) { state.att.tab = "me"; location.hash = "#/attendance"; if (currentRoute().page === "attendance") route(); }
     else if (n?.task_id && findTask(n.task_id)) openTask(n.task_id);
@@ -3768,6 +3784,631 @@ function openOkrModal(o = null) {
 }
 
 /* =====================================================================
+   One-to-one meetings (DB v35): manager ↔ each person under them
+   series (cadence) → meetings with a template snapshot, shared agenda,
+   answers, notes, action items; private notes for the manager only
+   ===================================================================== */
+const OO_CAD = { weekly: ["كل أسبوع", 7], biweekly: ["كل أسبوعين", 14], monthly: ["كل شهر", 28] };
+const WEEKDAYS = ["الأحد", "الإثنين", "التلات", "الأربع", "الخميس", "الجمعة", "السبت"];
+const OO_LOAD = [[1, "قليل"], [2, "مناسب"], [3, "كتير"]];
+const OO_KINDS = { text: "إجابة مكتوبة", list: "قايمة نقط", scale: "تقييم من 1 لـ 5" };
+// question: [id, text, kind, who ("emp" | "mgr" | "both"), metric?]
+const ooQ = (id, text, kind = "text", who = "emp", metric = null) => ({ id, text, kind, who, ...(metric ? { metric } : {}) });
+const OO_SECTIONS = {
+  checkin: () => ({ key: "checkin", title: "البداية", minutes: 7, questions: [
+    ooQ("mood", "حاسس إزاي الفترة دي؟", "scale", "emp", "mood"),
+    ooQ("best", "إيه أحسن حاجة حصلت معاك الفترة دي؟"),
+    ooQ("drain", "إيه أكتر حاجة ضايقتك أو استهلكت طاقتك؟"),
+    ooQ("workload", "ضغط الشغل عليك", "load", "emp", "workload"),
+    ooQ("onmind", "فيه حاجة شاغلاك برا الشغل أو جواه تحب تقولها؟"),
+  ] }),
+  recap: () => ({ key: "recap", title: "ملخص الفترة اللي فاتت", minutes: 5, questions: [ooQ("summary", "", "summary", "both"), ooQ("prev", "", "prev_actions", "both")] }),
+  priorities: () => ({ key: "priorities", title: "الأولويات", minutes: 4, questions: [
+    ooQ("top3", "إيه أهم 3 حاجات هتشتغل عليها الفترة الجاية؟", "list"),
+    ooQ("stop", "فيه حاجة شايف إنها مش مهمة وممكن نوقفها؟"),
+  ] }),
+  employee: () => ({ key: "employee", title: "نقط الموظف", minutes: 8, questions: [ooQ("agenda_emp", "", "agenda", "emp"), ooQ("blocked", "إيه اللي معطلك أو محتاج مساعدة فيه؟")] }),
+  team: () => ({ key: "team", title: "الشغل مع الفريق", minutes: 3, questions: [
+    ooQ("kudos", "فيه حد في الفريق ساعدك وتحب تشكره؟", "kudos"),
+    ooQ("friction", "فيه مشكلة في التواصل أو التسليم مع حد أو قسم تاني؟"),
+    ooQ("needs", "محتاج حاجة من فريق تاني ومش عارف توصلها؟"),
+  ] }),
+  manager: () => ({ key: "manager", title: "نقط المدير", minutes: 5, questions: [
+    ooQ("agenda_mgr", "", "agenda", "mgr"),
+    ooQ("keep", "حاجة كويسة تكمل فيها", "text", "mgr"),
+    ooQ("improve", "حاجة تحسنها", "text", "mgr"),
+  ] }),
+  feedback: (monthly) => ({ key: "feedback", title: "رأيك في مديرك", minutes: 3, monthly, questions: [
+    ooQ("diff", "فيه حاجة أعملها بشكل مختلف عشان أساعدك أكتر؟"),
+    ooQ("clarity", "الأهداف والتوجيهات واضحة ليك؟", "scale", "emp", "clarity"),
+    ooQ("valued", "حاسس إنك واخد التقدير الكافي على شغلك؟", "scale"),
+  ] }),
+  growth: (monthly) => ({ key: "growth", title: "التطوير والمسار المهني", minutes: 4, monthly, questions: [
+    ooQ("skill", "مهارة عايز تطورها"),
+    ooQ("skill_plan", "اقتراح المدير: كورس أو مهمة تساعدك فيها", "text", "mgr"),
+    ooQ("year", "شايف نفسك فين بعد سنة؟"),
+    ooQ("bigger", "تحب تاخد دور أكبر في مشروع معين؟"),
+  ] }),
+  ideas: (monthly) => ({ key: "ideas", title: "الأفكار", minutes: 2, monthly, questions: [ooQ("idea", "عندك فكرة تحسن الشغل أو المنتج أو طريقة شغل الفريق؟", "idea")] }),
+  wrap: () => ({ key: "wrap", title: "الختام", minutes: 3, questions: [
+    ooQ("actions", "", "actions", "both"),
+    ooQ("takeaway", "إيه أهم حاجة طالع بيها من الاجتماع؟"),
+    ooQ("rating", "الاجتماع كان مفيد؟", "scale", "emp", "rating"),
+    ooQ("next", "", "next", "both"),
+  ] }),
+};
+const OO_BUILTIN = {
+  weekly: { name: "اجتماع أسبوعي", desc: "الأساسي: الحالة، الملخص، الأولويات، نقط الاتنين. أقسام التطوير والأفكار ورأيك في مديرك بتظهر أول اجتماع في الشهر بس.",
+    sections: () => ["checkin", "recap", "priorities", "employee", "team", "manager"].map((k) => OO_SECTIONS[k]()).concat([OO_SECTIONS.feedback(true), OO_SECTIONS.growth(true), OO_SECTIONS.ideas(true), OO_SECTIONS.wrap()]) },
+  monthly: { name: "اجتماع شهري للتطوير", desc: "كل الأقسام كل مرة، مع تركيز أكبر على المسار المهني.",
+    sections: () => ["checkin", "recap", "priorities", "employee", "team", "manager"].map((k) => OO_SECTIONS[k]()).concat([OO_SECTIONS.feedback(false), OO_SECTIONS.growth(false), OO_SECTIONS.ideas(false), OO_SECTIONS.wrap()]) },
+  onboarding: { name: "أول اجتماع لموظف جديد", desc: "تعارف وتوقعات أول 90 يوم.",
+    sections: () => [
+      { key: "checkin", title: "البداية", minutes: 5, questions: [ooQ("mood", "حاسس إزاي في أول أيامك؟", "scale", "emp", "mood")] },
+      { key: "intro", title: "التعارف", minutes: 10, questions: [ooQ("about", "احكيلي عن نفسك وخبرتك قبل كده"), ooQ("style", "إزاي بتحب تشتغل وتتواصل؟"), ooQ("start", "إيه اللي محتاجه عشان تبدأ صح؟")] },
+      { key: "expect", title: "التوقعات", minutes: 10, questions: [ooQ("plan90", "المطلوب منك في أول 30 / 60 / 90 يوم", "list", "mgr"), ooQ("fromus", "إيه توقعاتك مننا؟"), ooQ("agenda_emp", "", "agenda", "emp"), ooQ("agenda_mgr", "", "agenda", "mgr")] },
+      OO_SECTIONS.wrap(),
+    ] },
+};
+const ooTemplateSections = (key) => OO_BUILTIN[key] ? OO_BUILTIN[key].sections() : (state.oo.templates.find((t) => t.id === key)?.sections || OO_BUILTIN.weekly.sections());
+const ooTemplateName = (key) => OO_BUILTIN[key] ? tx(OO_BUILTIN[key].name) : state.oo.templates.find((t) => t.id === key)?.name || tx(OO_BUILTIN.weekly.name);
+
+async function loadOO() {
+  const [s, m, a, x, p, t] = await Promise.all([
+    sb.from("oo_series").select("*"),
+    sb.from("oo_meetings").select("*").order("scheduled_at", { ascending: false }).limit(600),
+    sb.from("oo_agenda").select("*").order("created_at"),
+    sb.from("oo_actions").select("*").order("created_at"),
+    sb.from("oo_private_notes").select("*"),
+    sb.from("oo_templates").select("*").order("created_at"),
+  ]);
+  if (s.error || m.error) { state.oo = { ready: false, series: [], meetings: [], agenda: [], actions: [], priv: new Map(), templates: [], overview: [] }; return; }
+  let overview = [];
+  if (isManager()) { const r = await sb.rpc("oo_overview"); overview = r.data || []; }
+  state.oo = { ready: true, series: s.data || [], meetings: m.data || [], agenda: a.data || [], actions: x.data || [],
+    priv: new Map((p.data || []).map((r) => [r.meeting_id, r.body])), templates: t.data || [], overview };
+}
+const ooSig = () => state.oo?.ready ? [state.oo.series.map((s) => [s.id, s.cadence, s.weekday, s.at_time, s.active, s.template_key]),
+  state.oo.meetings.map((m) => [m.id, m.status, m.scheduled_at, m.updated_at]), state.oo.agenda.map((a) => [a.id, a.done]), state.oo.actions.map((a) => [a.id, a.done, a.task_id])] : [];
+const ooMeeting = (id) => state.oo?.meetings.find((m) => m.id === id);
+const ooPair = (m) => state.oo.meetings.filter((x) => x.manager_id === m.manager_id && x.employee_id === m.employee_id);
+const ooPrevDone = (m) => ooPair(m).filter((x) => x.status === "done" && x.id !== m.id && new Date(x.scheduled_at) < new Date(m.scheduled_at)).sort((a, b) => new Date(b.scheduled_at) - new Date(a.scheduled_at))[0];
+const ooUpcoming = (filter = () => true) => state.oo.meetings.filter((m) => m.status === "scheduled" && filter(m)).sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
+const ooWhen = (iso) => new Date(iso).toLocaleString(LOCALE(), { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" });
+const ooOther = (m) => profile(m.manager_id === state.me.id ? m.employee_id : m.manager_id);
+const ooIsMgr = (m) => m.manager_id === state.me.id;
+const ooDone = (m) => (state.oo.meetings || []).filter((x) => x.status === "done");
+// mood going down: the last two were 2 or less, or it dropped three times in a row
+function ooMoodAlert(empId, mgrId = state.me.id) {
+  const ms = state.oo.meetings.filter((m) => m.status === "done" && m.employee_id === empId && m.manager_id === mgrId && m.mood).sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at)).map((m) => m.mood);
+  const n = ms.length;
+  return (n >= 2 && ms[n - 1] <= 2 && ms[n - 2] <= 2) || (n >= 3 && ms[n - 1] < ms[n - 2] && ms[n - 2] < ms[n - 3]);
+}
+// the next date of a series after a given date (same weekday and time)
+function ooNextDate(series, after) {
+  const d = new Date(after), [hh, mm] = String(series.at_time).split(":").map(Number);
+  d.setDate(d.getDate() + OO_CAD[series.cadence][1]);
+  const diff = (series.weekday - d.getDay() + 7) % 7; if (diff > 3) d.setDate(d.getDate() - (7 - diff)); else d.setDate(d.getDate() + diff);
+  d.setHours(hh, mm, 0, 0);
+  return d;
+}
+function ooFirstDate(weekday, time) {
+  const d = new Date(), [hh, mm] = String(time).split(":").map(Number);
+  d.setHours(hh, mm, 0, 0);
+  let diff = (weekday - d.getDay() + 7) % 7; if (diff === 0 && d < new Date()) diff = 7;
+  d.setDate(d.getDate() + diff);
+  return d;
+}
+const toLocalInput = (d) => { const x = new Date(d); return `${x.getFullYear()}-${pad2(x.getMonth() + 1)}-${pad2(x.getDate())}T${pad2(x.getHours())}:${pad2(x.getMinutes())}`; };
+// the template snapshot for a meeting: monthly sections only in the first meeting of the month
+function ooSnapshot(series, at, skipId = null) {
+  const d = new Date(at);
+  const firstOfMonth = series.cadence === "monthly" || !state.oo.meetings.some((x) => x.id !== skipId && x.manager_id === series.manager_id && x.employee_id === series.employee_id && x.status !== "cancelled"
+    && new Date(x.scheduled_at).getMonth() === d.getMonth() && new Date(x.scheduled_at).getFullYear() === d.getFullYear() && new Date(x.scheduled_at) < d);
+  return ooTemplateSections(series.template_key).filter((s) => s.enabled !== false && (!s.monthly || firstOfMonth));
+}
+async function ooCreateMeeting(series, at) {
+  const { data, error } = await sb.from("oo_meetings").insert({ series_id: series.id, manager_id: series.manager_id, employee_id: series.employee_id, scheduled_at: new Date(at).toISOString(), template: ooSnapshot(series, at) }).select().single();
+  if (error) throw error;
+  state.oo.meetings.unshift(data);
+  return data;
+}
+
+// the period's numbers, computed live while the meeting is open and frozen when it's closed
+async function ooSummary(m) {
+  if (m.status === "done" && m.answers?._summary) return m.answers._summary;
+  const prev = ooPrevDone(m), emp = m.employee_id;
+  const since = prev ? new Date(prev.completed_at || prev.scheduled_at) : new Date(new Date(m.scheduled_at).getTime() - 14 * 86400000);
+  const until = m.status === "done" ? new Date(m.completed_at || m.scheduled_at) : new Date();
+  const days = Math.max(1, Math.ceil((until - since) / 86400000));
+  const mine = state.tasks.filter((t) => t.assignees.includes(emp));
+  const done = mine.filter((t) => t.status === "done" && t.completed_at && new Date(t.completed_at) >= since && new Date(t.completed_at) <= until);
+  const late = done.filter((t) => t.deadline && t.completed_at.slice(0, 10) > t.deadline);
+  const open = mine.filter((t) => t.status !== "done" && t.status !== "backlog");
+  let pts = null;
+  try { const rows = await loadPoints(days); pts = rows.find((r) => r.user_id === emp) || null; } catch {}
+  const goals = (state.okrs || []).filter((o) => o.members.includes(emp)).map((o) => ({ t: o.title, p: okrProgress(o) }));
+  return { since: since.toISOString(), days, done: done.length, late: late.length, onTime: done.length - late.length, overdue: open.filter(isOverdue).length,
+    blocked: open.filter((t) => t.status === "blocked").length, open: open.length, linked: open.length ? Math.round(open.filter((t) => t.milestone_id).length * 100 / open.length) : null,
+    points: pts?.points ?? null, goals, doneTitles: done.slice(0, 6).map((t) => t.title), blockedTitles: open.filter((t) => t.status === "blocked").slice(0, 4).map((t) => t.title) };
+}
+function ooSummaryHtml(s) {
+  const stat = (n, l, cls = "") => `<div class="oo-stat ${cls}"><b>${n ?? "—"}</b><span>${tx(l)}</span></div>`;
+  return `<div class="oo-sum">
+    <p class="meta">${tx("من {d} ({n} يوم)", { d: fmtDate(s.since), n: s.days })}</p>
+    <div class="oo-stats">${stat(s.done, "مهمة خلصت")}${stat(s.onTime, "في ميعادها", "ok")}${stat(s.late, "اتأخرت", s.late ? "warn" : "")}${stat(s.overdue, "متأخرة دلوقتي", s.overdue ? "bad" : "")}${stat(s.blocked, "متوقفة", s.blocked ? "bad" : "")}${stat(s.points, "نقطة أداء")}${s.linked != null ? stat(s.linked + "%", "من مهامه مربوطة بهدف") : ""}</div>
+    ${s.doneTitles?.length ? `<div class="oo-tl"><small>${tx("خلّص")}:</small> ${s.doneTitles.map((t) => `<span class="oo-pill">${esc(t)}</span>`).join("")}</div>` : ""}
+    ${s.blockedTitles?.length ? `<div class="oo-tl bad"><small>${tx("متوقفة")}:</small> ${s.blockedTitles.map((t) => `<span class="oo-pill">${esc(t)}</span>`).join("")}</div>` : ""}
+    ${s.goals?.length ? `<div class="oo-goals">${s.goals.map((g) => `<div class="oo-goal">${icon("target", "sm")}<span>${esc(g.t)}</span>${pbar(g.p)}<b>${g.p}%</b></div>`).join("")}</div>` : ""}
+  </div>`;
+}
+
+/* ---------- page ---------- */
+function ooGate() {
+  if (state.oo?.ready) return false;
+  $("#view").innerHTML = `<div class="empty"><div class="ill">${icon("meet")}</div><b>${tx("الميزة دي محتاجة تحديث قاعدة البيانات")}</b>${tx("كلّم الأدمن يشغّل تحديث v35.")}</div>`;
+  return true;
+}
+function renderOneOnOne() {
+  if (!state.oo) { $("#view").innerHTML = `<div class="lb-skel">${"<i></i>".repeat(4)}</div>`; loadOO().then(() => { if (currentRoute().page === "oneonone") renderOneOnOne(); }); return; }
+  if (ooGate()) return;
+  const me = state.me.id, mgr = isManager();
+  const asEmp = state.oo.meetings.filter((m) => m.employee_id === me);
+  const above = state.oo.overview.filter((r) => r.manager_id !== me);
+  const tabs = [["mine", tx("اجتماعاتي مع مديري"), asEmp.filter((m) => m.status === "scheduled").length || null]];
+  if (mgr) tabs.push(["team", tx("فريقي"), null], ["templates", tx("القوالب"), null], ["ideas", tx("الأفكار"), null]);
+  if (above.length) tabs.push(["above", tx("متابعة المديرين"), null]);
+  if (!tabs.some(([k]) => k === state.ooTab)) state.ooTab = mgr ? "team" : "mine";
+  $("#view").innerHTML = `
+    <div class="page-head"><div><h1>${tx("الاجتماعات الفردية")}</h1><p>${tx("اجتماع منتظم بين المدير وكل موظف: أجندة مشتركة، ملخص تلقائي للفترة، ونقاط متفق عليها بتتحول لمهام.")}</p></div>
+      ${mgr ? `<div class="head-tools"><button class="btn primary" id="oo-new">${icon("plus")}${tx("جدولة اجتماع")}</button></div>` : ""}</div>
+    ${tabs.length > 1 ? planTabs("ooTab", tabs) : ""}
+    <div id="oo-body"></div>`;
+  const body = $("#oo-body");
+  ({ mine: ooMineTab, team: ooTeamTab, templates: ooTemplatesTab, ideas: ooIdeasTab, above: ooAboveTab })[state.ooTab](body);
+  const n = $("#oo-new"); if (n) n.onclick = () => openOOSeries();
+  $$("[data-ptab]").forEach((b) => b.onclick = () => { state.ooTab = b.dataset.ptab; state.animate = true; renderOneOnOne(); });
+  $$("[data-oo-m]").forEach((b) => b.onclick = () => openOOMeeting(b.dataset.ooM));
+  const mp = currentRoute().params.get("m");
+  if (mp && !$("#modal-root").innerHTML) { history.replaceState(null, "", "#/oneonone"); if (ooMeeting(mp)) openOOMeeting(mp); }
+}
+const ooRow = (m, who) => {
+  const p = profile(who === "emp" ? m.employee_id : m.manager_id), agenda = state.oo.agenda.filter((a) => a.meeting_id === m.id).length;
+  return `<button class="oo-row s-${m.status}" data-oo-m="${m.id}">
+    <span class="oo-date"><b>${new Date(m.scheduled_at).toLocaleDateString(LOCALE(), { day: "numeric" })}</b><small>${new Date(m.scheduled_at).toLocaleDateString(LOCALE(), { month: "short" })}</small></span>
+    <span class="grow"><b>${p ? esc(p.full_name) : ""}</b><small>${ooWhen(m.scheduled_at)}${agenda ? ` · ${tx("{n} نقطة في الأجندة", { n: agenda })}` : ""}</small></span>
+    ${m.status === "done" ? `${m.mood ? `<span class="oo-mood m${m.mood}" title="${tx("الحالة")}">${m.mood}/5</span>` : ""}<span class="oo-badge ok">${tx("خلص")}</span>` : m.status === "cancelled" ? `<span class="oo-badge">${tx("اتلغى")}</span>` : `<span class="oo-badge brand">${tx("جاي")}</span>`}
+    ${icon("chev", "sm")}</button>`;
+};
+function ooMineTab(body) {
+  const me = state.me.id, list = state.oo.meetings.filter((m) => m.employee_id === me);
+  const up = list.filter((m) => m.status === "scheduled").sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
+  const past = list.filter((m) => m.status !== "scheduled");
+  const series = state.oo.series.filter((s) => s.employee_id === me && s.active);
+  body.innerHTML = list.length || series.length ? `
+    ${series.map((s) => `<div class="oo-series-note">${icon("calendar", "sm")}${tx("اجتماعك مع {name} {c} يوم {d} الساعة {t}", { name: esc(profile(s.manager_id)?.full_name || ""), c: tx(OO_CAD[s.cadence][0]), d: tx(WEEKDAYS[s.weekday]), t: String(s.at_time).slice(0, 5) })}</div>`).join("")}
+    ${up.length ? `<h3 class="oo-h">${tx("الجاي")}</h3><div class="oo-list">${up.map((m) => ooRow(m, "mgr")).join("")}</div>` : ""}
+    ${past.length ? `<h3 class="oo-h">${tx("اللي فات")}</h3><div class="oo-list">${past.map((m) => ooRow(m, "mgr")).join("")}</div>` : ""}`
+    : `<div class="empty"><div class="ill">${icon("meet")}</div><b>${tx("مفيش اجتماعات فردية ليك لسه")}</b>${tx("مديرك هو اللي بيحدد ميعادها.")}</div>`;
+}
+function ooSpark(vals, max = 5) {
+  if (vals.length < 2) return "";
+  const w = 84, h = 26, step = w / (vals.length - 1);
+  const pts = vals.map((v, i) => `${(i * step).toFixed(1)},${(h - 3 - ((v - 1) / (max - 1)) * (h - 6)).toFixed(1)}`).join(" ");
+  return `<svg class="oo-spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+function ooTeamTab(body) {
+  const me = state.me.id;
+  const direct = (state.children.get(me) || []).filter((p) => p.active);
+  const withSeries = state.oo.series.filter((s) => s.manager_id === me).map((s) => profile(s.employee_id)).filter(Boolean);
+  const people = [...new Map([...direct, ...withSeries].map((p) => [p.id, p])).values()];
+  const rows = people.map((p) => {
+    const s = state.oo.series.find((x) => x.manager_id === me && x.employee_id === p.id);
+    const next = ooUpcoming((m) => m.manager_id === me && m.employee_id === p.id)[0];
+    const done = state.oo.meetings.filter((m) => m.manager_id === me && m.employee_id === p.id && m.status === "done").sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
+    const moods = done.filter((m) => m.mood).map((m) => m.mood).slice(-8);
+    const alert = ooMoodAlert(p.id);
+    return `<div class="oo-team-row ${alert ? "alert" : ""}">
+      <div class="person">${avatar(p)}<div><b>${esc(p.full_name)}</b><small>${s ? `${tx(OO_CAD[s.cadence][0])} · ${tx(WEEKDAYS[s.weekday])} ${String(s.at_time).slice(0, 5)}${s.active ? "" : ` · ${tx("متوقف")}`}` : tx("مفيش اجتماع متجدول")}</small></div></div>
+      <div class="oo-tr-next">${next ? `<button class="linkish" data-oo-m="${next.id}">${icon("calendar", "sm")}${ooWhen(next.scheduled_at)}</button>` : `<span class="muted">—</span>`}</div>
+      <div class="oo-tr-mood" title="${tx("الحالة في آخر الاجتماعات")}">${moods.length ? `<span class="oo-mood m${moods[moods.length - 1]}">${moods[moods.length - 1]}/5</span>${ooSpark(moods)}` : `<span class="muted">${tx("لسه")}</span>`}${alert ? `<span class="oo-badge bad">${icon("alert", "sm")}${tx("حالته نازلة")}</span>` : ""}</div>
+      <div class="oo-tr-tools">
+        ${done.length ? `<button class="btn sm ghost" data-oo-hist="${p.id}">${icon("history", "sm")}${tx("السجل")}</button>` : ""}
+        ${s ? `<button class="btn sm ghost" data-oo-series="${s.id}">${icon("settings", "sm")}</button>` : `<button class="btn sm" data-oo-sched="${p.id}">${icon("plus", "sm")}${tx("جدولة")}</button>`}
+      </div>
+    </div>`;
+  });
+  body.innerHTML = people.length ? `<div class="oo-team ${state.animate ? "stagger" : ""}">${rows.join("")}</div>`
+    : `<div class="empty"><div class="ill">${icon("team")}</div><b>${tx("مفيش حد تحتك لسه")}</b>${tx("اضغط «جدولة اجتماع» واختار الموظف.")}</div>`;
+  $$("[data-oo-hist]", body).forEach((b) => b.onclick = () => openOOHistory(b.dataset.ooHist));
+  $$("[data-oo-series]", body).forEach((b) => b.onclick = () => openOOSeries(state.oo.series.find((s) => s.id === b.dataset.ooSeries)));
+  $$("[data-oo-sched]", body).forEach((b) => b.onclick = () => openOOSeries(null, b.dataset.ooSched));
+}
+function ooChart(ms) {
+  const lines = [["mood", "الحالة", 5, "var(--brand)"], ["clarity", "وضوح الأهداف", 5, "#7A4FD0"], ["workload", "ضغط الشغل", 3, "#C98A1B"], ["rating", "فايدة الاجتماع", 5, "var(--ok)"]];
+  const W = 560, H = 160, P = 24, n = ms.length;
+  if (n < 2) return `<p class="meta">${tx("المنحنى بيظهر بعد اجتماعين على الأقل.")}</p>`;
+  const x = (i) => P + (i * (W - P * 2)) / (n - 1);
+  const y = (v, max) => H - P - ((v - 1) / (max - 1)) * (H - P * 2);
+  const paths = lines.map(([k, , max, c]) => {
+    const pts = ms.map((m, i) => m[k] ? `${x(i).toFixed(1)},${y(m[k], max).toFixed(1)}` : null).filter(Boolean);
+    return pts.length > 1 ? `<polyline points="${pts.join(" ")}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>${ms.map((m, i) => m[k] ? `<circle cx="${x(i).toFixed(1)}" cy="${y(m[k], max).toFixed(1)}" r="3.5" fill="${c}"><title>${fmtDate(m.scheduled_at)}: ${m[k]}</title></circle>` : "").join("")}` : "";
+  }).join("");
+  return `<div class="oo-chart"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${tx("منحنى الحالة")}">
+    ${[1, 2, 3, 4, 5].map((v) => `<line x1="${P}" x2="${W - P}" y1="${y(v, 5)}" y2="${y(v, 5)}" stroke="var(--line-2)" stroke-dasharray="3 4"/>`).join("")}${paths}</svg>
+    <div class="oo-legend">${lines.map(([, l, max, c]) => `<span><i style="background:${c}"></i>${tx(l)}${max === 3 ? " (1–3)" : ""}</span>`).join("")}</div>
+    <div class="oo-xlab"><span>${fmtDate(ms[0].scheduled_at)}</span><span>${fmtDate(ms[n - 1].scheduled_at)}</span></div></div>`;
+}
+function openOOHistory(empId) {
+  const p = profile(empId), me = state.me.id;
+  const all = state.oo.meetings.filter((m) => m.manager_id === me && m.employee_id === empId).sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
+  const done = all.filter((m) => m.status === "done");
+  const ov = openModal(`<h2>${tx("سجل الاجتماعات مع {name}", { name: esc(p?.full_name || "") })}</h2>
+    ${ooChart(done)}
+    <div class="oo-list">${[...all].reverse().map((m) => ooRow(m, "emp")).join("")}</div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn" data-close>${tx("إغلاق")}</button></div>`, { label: tx("السجل"), wide: true });
+  $("[data-close]", ov).onclick = closeModal;
+  $$("[data-oo-m]", ov).forEach((b) => b.onclick = () => { closeModal(); openOOMeeting(b.dataset.ooM); });
+}
+function ooTemplatesTab(body) {
+  const mine = state.oo.templates;
+  body.innerHTML = `<div class="oo-tpls">
+    ${Object.entries(OO_BUILTIN).map(([k, t]) => `<article class="oo-tpl"><header><b>${icon("checklist", "sm")}${tx(t.name)}</b><span class="oo-badge">${tx("جاهز")}</span></header><p>${tx(t.desc)}</p>
+      <small class="muted">${t.sections().map((s) => tx(s.title)).join(" · ")}</small>
+      <div class="oo-tpl-tools"><button class="btn sm" data-tpl-copy="${k}">${icon("copy", "sm")}${tx("انسخ وعدّل")}</button></div></article>`).join("")}
+    ${mine.map((t) => `<article class="oo-tpl mine"><header><b>${icon("checklist", "sm")}${esc(t.name)}</b><span class="oo-badge brand">${tx("قالبك")}</span></header>
+      <small class="muted">${(t.sections || []).filter((s) => s.enabled !== false).map((s) => esc(s.title)).join(" · ")}</small>
+      <div class="oo-tpl-tools"><button class="btn sm" data-tpl-edit="${t.id}">${icon("edit", "sm")}${tx("تعديل")}</button><button class="btn sm ghost danger-text" data-tpl-del="${t.id}">${icon("trash", "sm")}</button></div></article>`).join("")}
+  </div>`;
+  $$("[data-tpl-copy]", body).forEach((b) => b.onclick = () => { const t = OO_BUILTIN[b.dataset.tplCopy]; openOOTemplate({ name: tx(t.name) + " — " + tx("نسختي"), sections: t.sections().map((s) => ({ ...s, title: tx(s.title), questions: s.questions.map((q) => ({ ...q, text: q.text ? tx(q.text) : "" })) })) }); });
+  $$("[data-tpl-edit]", body).forEach((b) => b.onclick = () => openOOTemplate(mine.find((t) => t.id === b.dataset.tplEdit)));
+  $$("[data-tpl-del]", body).forEach((b) => b.onclick = async () => {
+    const t = mine.find((x) => x.id === b.dataset.tplDel);
+    if (!(await confirmDialog({ title: tx("تحذف القالب «{t}»؟", { t: t.name }), body: tx("الاجتماعات اللي اتعملت بيه هتفضل زي ما هي، والجديدة هتستخدم الاجتماع الأسبوعي."), ok: tx("احذف") }))) return;
+    const { error } = await sb.from("oo_templates").delete().eq("id", t.id);
+    if (error) return toast(friendly(error), true);
+    await sb.from("oo_series").update({ template_key: "weekly" }).eq("template_key", t.id).eq("manager_id", state.me.id);
+    await loadOO(); renderOneOnOne();
+  });
+}
+function openOOTemplate(t) {
+  const edit = !!t.id;
+  let secs = JSON.parse(JSON.stringify(t.sections || []));
+  const special = (k) => !["text", "list", "scale"].includes(k);
+  const ov = openModal(`<h2>${edit ? tx("تعديل القالب") : tx("قالب جديد")}</h2>
+    <form id="tplf"><label class="field"><span>${tx("اسم القالب")}</span><input class="input" name="name" maxlength="120" required value="${esc(t.name || "")}"></label>
+      <div id="tpl-secs"></div>
+      <p class="err" id="tplf-err"></p>
+      <div class="modal-foot"><button type="button" class="btn ghost" data-close>${tx("إلغاء")}</button><span class="spacer"></span><button class="btn primary" type="submit">${icon("check", "sm")}${tx("حفظ")}</button></div>
+    </form>`, { label: tx("القالب"), wide: true });
+  const box = $("#tpl-secs", ov);
+  const sync = () => $$(".tpl-sec", box).forEach((el) => {
+    const s = secs[Number(el.dataset.i)];
+    s.title = $("[data-k=title]", el).value; s.enabled = $("[data-k=enabled]", el).checked; s.monthly = $("[data-k=monthly]", el).checked;
+    s.minutes = Number($("[data-k=minutes]", el).value) || 0;
+    $$(".tpl-q", el).forEach((qe) => { const q = s.questions[Number(qe.dataset.j)]; const ti = $("[data-k=text]", qe); if (ti) q.text = ti.value; const ki = $("[data-k=kind]", qe); if (ki) q.kind = ki.value; const wi = $("[data-k=who]", qe); if (wi) q.who = wi.value; });
+  });
+  const kindLabel = { summary: "ملخص تلقائي للفترة", prev_actions: "النقاط المتفق عليها المرة اللي فاتت", agenda: "الأجندة", kudos: "شكر زميل", idea: "فكرة (بتتجمع في قايمة الأفكار)", actions: "النقاط المتفق عليها", next: "ميعاد الاجتماع الجاي", load: "ضغط الشغل (قليل / مناسب / كتير)" };
+  const paint = () => {
+    box.innerHTML = secs.map((s, i) => `<fieldset class="tpl-sec ${s.enabled === false ? "off" : ""}" data-i="${i}">
+      <div class="tpl-sec-top">
+        <label class="switch-row"><input type="checkbox" data-k="enabled" ${s.enabled === false ? "" : "checked"}><span class="switch"></span></label>
+        <input class="input" data-k="title" value="${esc(s.title)}" aria-label="${tx("اسم القسم")}">
+        <span class="w-in"><input class="input" data-k="minutes" type="number" min="0" max="60" value="${s.minutes || 0}" dir="ltr" aria-label="${tx("الدقايق")}"><b>${tx("د")}</b></span>
+        <label class="tpl-chk"><input type="checkbox" data-k="monthly" ${s.monthly ? "checked" : ""}>${tx("مرة في الشهر")}</label>
+        <button type="button" class="icon-btn sm" data-sec-rm="${i}" aria-label="${tx("شيل")}">${icon("close", "sm")}</button>
+      </div>
+      <div class="tpl-qs">${s.questions.map((q, j) => `<div class="tpl-q" data-j="${j}">
+        ${special(q.kind) ? `<span class="tpl-fixed">${icon("lock", "sm")}${tx(kindLabel[q.kind] || q.kind)}${q.text ? ` — ${esc(q.text)}` : ""}</span>` : `
+          <input class="input" data-k="text" value="${esc(q.text)}" placeholder="${tx("السؤال")}">
+          <select class="input" data-k="kind">${Object.entries(OO_KINDS).map(([k, l]) => `<option value="${k}" ${q.kind === k ? "selected" : ""}>${tx(l)}</option>`).join("")}</select>
+          <select class="input" data-k="who"><option value="emp" ${q.who === "emp" ? "selected" : ""}>${tx("يجاوب الموظف")}</option><option value="mgr" ${q.who === "mgr" ? "selected" : ""}>${tx("يجاوب المدير")}</option><option value="both" ${q.who === "both" ? "selected" : ""}>${tx("الاتنين")}</option></select>`}
+        <button type="button" class="icon-btn sm" data-q-rm="${i}:${j}" aria-label="${tx("شيل")}">${icon("close", "sm")}</button>
+      </div>`).join("")}
+      <button type="button" class="linkish" data-q-add="${i}">${icon("plus", "sm")}${tx("سؤال")}</button></div>
+    </fieldset>`).join("") + `<button type="button" class="btn sm" id="sec-add">${icon("plus", "sm")}${tx("قسم جديد")}</button>`;
+    $("#sec-add", box).onclick = () => { sync(); secs.push({ key: "s" + Date.now().toString(36), title: tx("قسم جديد"), minutes: 5, questions: [ooQ("q" + Date.now().toString(36), "")] }); paint(); };
+  };
+  paint();
+  box.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sec-rm],[data-q-rm],[data-q-add]"); if (!b) return;
+    sync();
+    if (b.dataset.secRm != null) secs.splice(Number(b.dataset.secRm), 1);
+    else if (b.dataset.qRm != null) { const [i, j] = b.dataset.qRm.split(":").map(Number); secs[i].questions.splice(j, 1); }
+    else secs[Number(b.dataset.qAdd)].questions.push(ooQ("q" + Date.now().toString(36), ""));
+    paint();
+  });
+  box.addEventListener("change", (e) => { if (e.target.dataset.k === "enabled") e.target.closest(".tpl-sec").classList.toggle("off", !e.target.checked); });
+  $("[data-close]", ov).onclick = closeModal;
+  $("#tplf", ov).onsubmit = async (e) => {
+    e.preventDefault(); sync();
+    const name = new FormData(e.target).get("name").trim();
+    secs.forEach((s) => { s.questions = s.questions.filter((q) => special(q.kind) || q.text.trim()); });
+    const row = { name, sections: secs.filter((s) => s.title.trim() && s.questions.length) };
+    const btn = e.submitter; btn.disabled = true;
+    const { error } = edit ? await sb.from("oo_templates").update({ ...row, updated_at: new Date().toISOString() }).eq("id", t.id) : await sb.from("oo_templates").insert({ ...row, owner_id: state.me.id });
+    if (error) { btn.disabled = false; $("#tplf-err", ov).textContent = friendly(error); return; }
+    await loadOO(); closeModal(); state.ooTab = "templates"; renderOneOnOne(); toast(tx("اتحفظ القالب"));
+  };
+}
+function ooIdeasTab(body) {
+  const me = state.me.id, ideaIds = new Set();
+  const rows = state.oo.meetings.filter((m) => m.manager_id === me && m.status === "done").flatMap((m) => (m.template || []).flatMap((s) => s.questions.filter((q) => q.kind === "idea").map((q) => ({ m, v: m.answers?.[q.id] })))).filter((r) => typeof r.v === "string" && r.v.trim() && !ideaIds.has(r.m.id + r.v) && ideaIds.add(r.m.id + r.v));
+  body.innerHTML = rows.length ? `<div class="oo-ideas">${rows.map(({ m, v }) => `<article class="oo-idea">${avatar(profile(m.employee_id), "sm")}<div><p dir="auto">${esc(v)}</p><small>${esc(profile(m.employee_id)?.full_name || "")} · ${fmtDate(m.scheduled_at)}</small></div><button class="btn sm ghost" data-oo-m="${m.id}">${tx("الاجتماع")}</button></article>`).join("")}</div>`
+    : `<div class="empty"><div class="ill">${icon("sun")}</div><b>${tx("مفيش أفكار لسه")}</b>${tx("الأفكار اللي فريقك بيقولها في الاجتماعات الفردية بتتجمع هنا.")}</div>`;
+}
+function ooAboveTab(body) {
+  const rows = state.oo.overview.filter((r) => r.manager_id !== state.me.id);
+  const byMgr = new Map(); rows.forEach((r) => { if (!byMgr.has(r.manager_id)) byMgr.set(r.manager_id, []); byMgr.get(r.manager_id).push(r); });
+  const month = Date.now() - 30 * 86400000;
+  body.innerHTML = `<p class="meta">${tx("بتشوف هنا مواعيد الاجتماعات الفردية اللي بتحصل تحتك وحالتها بس، من غير محتواها.")}</p>
+    <div class="oo-team">${[...byMgr.entries()].map(([mid, list]) => {
+      const done30 = list.filter((r) => r.status === "done" && new Date(r.scheduled_at) > month).length;
+      const pairs = [...new Set(list.map((r) => r.employee_id))];
+      return `<div class="oo-above"><div class="person">${avatar(profile(mid))}<div><b>${esc(profile(mid)?.full_name || "")}</b><small>${tx("{n} اجتماع خلص آخر 30 يوم", { n: done30 })}</small></div></div>
+        <div class="oo-above-list">${pairs.map((eid) => { const l = list.filter((r) => r.employee_id === eid); const last = l.find((r) => r.status === "done"); const next = l.filter((r) => r.status === "scheduled").sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at))[0];
+          return `<div class="oo-ab-row">${avatar(profile(eid), "sm")}<span class="grow">${esc(profile(eid)?.full_name || "")}</span><small>${tx("آخر مرة")}: ${last ? fmtDate(last.scheduled_at) : "—"}</small><small>${tx("الجاي")}: ${next ? fmtDate(next.scheduled_at) : "—"}</small></div>`; }).join("")}</div></div>`;
+    }).join("")}</div>`;
+}
+
+/* ---------- schedule (series) ---------- */
+function openOOSeries(s = null, presetEmp = null) {
+  const me = state.me.id, edit = !!s;
+  const taken = new Set(state.oo.series.filter((x) => x.manager_id === me && (!s || x.id !== s.id)).map((x) => x.employee_id));
+  const pool = (state.me.is_admin ? state.profiles.filter((p) => p.id !== me) : descendants(me)).filter((p) => p.active && !taken.has(p.id));
+  const direct = new Set((state.children.get(me) || []).map((p) => p.id));
+  pool.sort((a, b) => (direct.has(b.id) - direct.has(a.id)) || a.full_name.localeCompare(b.full_name, "ar"));
+  const emp = s?.employee_id || presetEmp || "";
+  const wd = s ? s.weekday : 0, tm = s ? String(s.at_time).slice(0, 5) : "11:00";
+  const ov = openModal(`<h2>${edit ? tx("إعدادات الاجتماع الفردي") : tx("جدولة اجتماع فردي")}</h2>
+    <form id="oosf">
+      <label class="field"><span>${tx("مع مين؟")}</span><select class="input" name="employee" required ${edit ? "disabled" : ""}><option value="">${tx("اختار الموظف")}</option>${(edit ? [profile(s.employee_id)] : pool).filter(Boolean).map((p) => `<option value="${p.id}" ${p.id === emp ? "selected" : ""}>${esc(p.full_name)}${p.job_title ? " — " + esc(p.job_title) : ""}</option>`).join("")}</select></label>
+      <div class="row2"><label class="field"><span>${tx("بيتكرر")}</span><select class="input" name="cadence">${Object.entries(OO_CAD).map(([k, [l]]) => `<option value="${k}" ${(s?.cadence || "weekly") === k ? "selected" : ""}>${tx(l)}</option>`).join("")}</select></label>
+        <label class="field"><span>${tx("المدة")}</span><select class="input" name="duration">${[15, 30, 45, 60].map((d) => `<option value="${d}" ${(s?.duration || 30) === d ? "selected" : ""}>${tx("{n} دقيقة", { n: d })}</option>`).join("")}</select></label></div>
+      <div class="row2"><label class="field"><span>${tx("اليوم")}</span><select class="input" name="weekday">${WEEKDAYS.map((d, i) => `<option value="${i}" ${i === wd ? "selected" : ""}>${tx(d)}</option>`).join("")}</select></label>
+        <label class="field"><span>${tx("الساعة")}</span><input class="input" type="time" name="at_time" value="${tm}" required></label></div>
+      <label class="field"><span>${tx("القالب")}</span><select class="input" name="template">${Object.entries(OO_BUILTIN).map(([k, t]) => `<option value="${k}" ${(s?.template_key || "weekly") === k ? "selected" : ""}>${tx(t.name)}</option>`).join("")}${state.oo.templates.map((t) => `<option value="${t.id}" ${s?.template_key === t.id ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></label>
+      ${edit ? `<label class="switch-row"><input type="checkbox" name="active" ${s.active ? "checked" : ""}><span class="switch"></span><span>${tx("الاجتماعات شغالة")}</span></label><p class="hint">${tx("التعديل بيسري من الاجتماع الجاي اللي لسه ما اتعملش.")}</p>`
+        : `<label class="field"><span>${tx("أول اجتماع")}</span><input class="input" type="datetime-local" name="first" required value="${toLocalInput(ooFirstDate(wd, tm))}"></label>`}
+      <p class="err" id="oosf-err"></p>
+      <div class="modal-foot">${edit ? `<button type="button" class="btn ghost danger-text" id="oos-del">${icon("trash", "sm")}${tx("حذف")}</button>` : `<button type="button" class="btn ghost" data-close>${tx("إلغاء")}</button>`}<span class="spacer"></span><button class="btn primary" type="submit">${icon("check", "sm")}${edit ? tx("حفظ") : tx("جدولة")}</button></div>
+    </form>`, { label: tx("الاجتماع الفردي") });
+  const f0 = $("#oosf", ov);
+  const refreshFirst = () => { const i = $("[name=first]", ov); if (i && !i.dataset.touched) i.value = toLocalInput(ooFirstDate(Number(f0.weekday.value), f0.at_time.value || "11:00")); };
+  f0.weekday.onchange = refreshFirst; f0.at_time.onchange = refreshFirst;
+  const fi = $("[name=first]", ov); if (fi) fi.oninput = () => { fi.dataset.touched = "1"; };
+  const c = $("[data-close]", ov); if (c) c.onclick = closeModal;
+  const del = $("#oos-del", ov);
+  if (del) del.onclick = async () => {
+    if (!(await confirmDialog({ title: tx("توقف الاجتماعات الفردية مع {name} وتحذفها؟", { name: profile(s.employee_id)?.full_name || "" }), body: tx("الاجتماعات اللي خلصت بتفضل في السجل، والجاية هتتلغي."), ok: tx("احذف") }))) return;
+    await sb.from("oo_meetings").update({ status: "cancelled" }).eq("series_id", s.id).eq("status", "scheduled");
+    const { error } = await sb.from("oo_series").delete().eq("id", s.id);
+    if (error) return toast(friendly(error), true);
+    await loadOO(); closeModal(); renderOneOnOne();
+  };
+  f0.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target), err = (x) => { $("#oosf-err", ov).textContent = x; };
+    const row = { cadence: f.get("cadence"), duration: Number(f.get("duration")), weekday: Number(f.get("weekday")), at_time: f.get("at_time"), template_key: f.get("template") };
+    const btn = e.submitter; btn.disabled = true;
+    try {
+      if (edit) {
+        const active = !!f.get("active");
+        const { error } = await sb.from("oo_series").update({ ...row, active }).eq("id", s.id); if (error) throw error;
+        if (!active) await sb.from("oo_meetings").update({ status: "cancelled" }).eq("series_id", s.id).eq("status", "scheduled");
+        else if (!state.oo.meetings.some((m) => m.series_id === s.id && m.status === "scheduled")) await ooCreateMeeting({ ...s, ...row }, ooFirstDate(row.weekday, row.at_time));
+      } else {
+        const employee = f.get("employee"); if (!employee) { btn.disabled = false; return err(tx("اختار الموظف")); }
+        const first = new Date(f.get("first"));
+        const { data, error } = await sb.from("oo_series").insert({ ...row, manager_id: me, employee_id: employee }).select().single(); if (error) throw error;
+        state.oo.series.push(data);
+        await ooCreateMeeting(data, first);
+      }
+      await loadOO(); closeModal(); state.ooTab = "team"; renderOneOnOne();
+      toast(edit ? tx("اتحفظ") : tx("اتجدول الاجتماع، والموظف وصله إشعار"));
+    } catch (ex) { btn.disabled = false; err(friendly(ex)); }
+  };
+}
+
+/* ---------- the meeting ---------- */
+async function openOOMeeting(id) {
+  let m = ooMeeting(id);
+  if (!m) return toast(tx("مش لاقي الاجتماع ده"), true);
+  const me = state.me.id, mgr = ooIsMgr(m), open = m.status === "scheduled";
+  const other = ooOther(m), emp = profile(m.employee_id), boss = profile(m.manager_id);
+  const series = state.oo.series.find((s) => s.id === m.series_id);
+  const prev = ooPrevDone(m);
+  const ans = m.answers || {};
+  const whoChip = (w) => w === "mgr" ? `<span class="oo-who mgr">${tx("المدير")}</span>` : w === "emp" ? `<span class="oo-who">${tx("الموظف")}</span>` : "";
+  const canAnswer = (q) => open && (q.who === "both" || (q.who === "mgr" ? mgr : true));
+  const agendaHtml = (who) => {
+    const authorIsMgr = who === "mgr";
+    const items = state.oo.agenda.filter((a) => a.meeting_id === m.id && (a.author_id === m.manager_id) === authorIsMgr);
+    const mineSide = authorIsMgr ? mgr : !mgr;
+    return `<div class="oo-agenda" data-agenda="${who}">
+      ${items.length ? items.map((a) => `<label class="oo-ag ${a.done ? "done" : ""}"><input type="checkbox" data-ag-done="${a.id}" ${a.done ? "checked" : ""} ${open ? "" : "disabled"}><span dir="auto">${esc(a.body)}</span>${a.carried ? `<em class="oo-carried">${tx("من المرة اللي فاتت")}</em>` : ""}${open && (a.author_id === me || mgr) ? `<button type="button" class="icon-btn sm" data-ag-rm="${a.id}" aria-label="${tx("شيل")}">${icon("close", "sm")}</button>` : ""}</label>`).join("") : `<p class="muted oo-none">${tx("مفيش نقط لسه.")}</p>`}
+      ${open && mineSide ? `<form class="oo-ag-add" data-ag-add="${who}"><input class="input" name="body" maxlength="500" placeholder="${tx("ضيف نقطة عايز تتكلم فيها…")}"><button class="btn sm">${icon("plus", "sm")}</button></form>` : ""}
+    </div>`;
+  };
+  const actionsHtml = (mid, editable) => {
+    const list = state.oo.actions.filter((a) => a.meeting_id === mid);
+    return `<div class="oo-actions">${list.length ? list.map((a) => `<div class="oo-act ${a.done ? "done" : ""}">
+      <input type="checkbox" data-act-done="${a.id}" ${a.done ? "checked" : ""}>
+      <span class="grow" dir="auto">${esc(a.title)}</span>
+      <span class="oo-act-meta">${avatar(profile(a.owner_id), "sm")}${a.due_date ? fmtDate(a.due_date) : ""}</span>
+      ${a.task_id ? `<button type="button" class="linkish" data-act-task="${a.task_id}">${icon("tasks", "sm")}${tx("المهمة")}</button>` : `<button type="button" class="linkish" data-act-mk="${a.id}">${icon("plus", "sm")}${tx("خليها مهمة")}</button>`}
+      ${editable ? `<button type="button" class="icon-btn sm" data-act-rm="${a.id}" aria-label="${tx("شيل")}">${icon("close", "sm")}</button>` : ""}
+    </div>`).join("") : `<p class="muted oo-none">${tx("مفيش نقاط متفق عليها.")}</p>`}
+    ${editable ? `<form class="oo-act-add"><input class="input" name="title" maxlength="300" placeholder="${tx("نقطة متفق عليها…")}" required>
+      <select class="input" name="owner"><option value="${m.employee_id}">${esc(emp?.full_name || "")}</option><option value="${m.manager_id}">${esc(boss?.full_name || "")}</option></select>
+      <input class="input" type="date" name="due"><button class="btn sm">${icon("plus", "sm")}</button></form>` : ""}</div>`;
+  };
+  const qHtml = (q) => {
+    const v = ans[q.id], ro = !canAnswer(q);
+    const label = q.text ? `<div class="oo-q-l"><span>${esc(tx(q.text))}</span>${whoChip(q.who)}</div>` : "";
+    switch (q.kind) {
+      case "summary": return `<div class="oo-q" data-q="${q.id}"><div id="oo-summary"><div class="lb-skel">${"<i></i>".repeat(2)}</div></div></div>`;
+      case "prev_actions": return prev ? `<div class="oo-q"><div class="oo-q-l"><span>${tx("النقاط المتفق عليها المرة اللي فاتت ({d})", { d: fmtDate(prev.scheduled_at) })}</span></div>${actionsHtml(prev.id, false)}</div>` : "";
+      case "agenda": return `<div class="oo-q"><div class="oo-q-l"><span>${q.who === "mgr" ? tx("أجندة المدير") : tx("أجندة الموظف")}</span>${whoChip(q.who)}</div>${agendaHtml(q.who)}</div>`;
+      case "actions": return `<div class="oo-q"><div class="oo-q-l"><span>${tx("النقاط المتفق عليها")}</span>${whoChip("both")}</div>${actionsHtml(m.id, open)}</div>`;
+      case "next": { const nx = series && series.active ? (m.status === "done" ? ooUpcoming((x) => x.series_id === series.id)[0]?.scheduled_at : ooNextDate(series, m.scheduled_at)) : null;
+        return `<div class="oo-q oo-next">${icon("calendar", "sm")}${nx ? tx("الاجتماع الجاي: {d}", { d: ooWhen(nx) }) : tx("مفيش اجتماع جاي متجدول")}</div>`; }
+      case "scale": return `<div class="oo-q">${label}<div class="oo-scale" role="radiogroup">${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="oo-sc s${n} ${Number(v) === n ? "on" : ""}" data-ans="${q.id}" data-val="${n}" ${ro ? "disabled" : ""} aria-pressed="${Number(v) === n}">${n}</button>`).join("")}<small class="muted">${tx("1 = وحش · 5 = ممتاز")}</small></div></div>`;
+      case "load": return `<div class="oo-q">${label}<div class="oo-scale">${OO_LOAD.map(([n, l]) => `<button type="button" class="oo-sc load l${n} ${Number(v) === n ? "on" : ""}" data-ans="${q.id}" data-val="${n}" ${ro ? "disabled" : ""}>${tx(l)}</button>`).join("")}</div></div>`;
+      case "kudos": { const given = Array.isArray(v) ? v : [];
+        return `<div class="oo-q">${label}${given.length ? `<div class="oo-kudos">${given.map((k) => `<span class="oo-kudo">${icon("trophy", "sm")}${esc(profile(k.u)?.full_name || "")}${k.r ? ` — ${esc(k.r)}` : ""}</span>`).join("")}</div>` : ""}
+          ${open ? `<form class="oo-kudo-add"><select class="input" name="u" required><option value="">${tx("اختار زميل")}</option>${state.profiles.filter((p) => p.active && p.id !== m.employee_id && p.id !== m.manager_id).sort((a, b) => a.full_name.localeCompare(b.full_name, "ar")).map((p) => `<option value="${p.id}">${esc(p.full_name)}</option>`).join("")}</select><input class="input" name="r" maxlength="300" placeholder="${tx("شكره على إيه؟")}"><button class="btn sm">${icon("trophy", "sm")}${tx("اشكره")}</button></form>` : ""}</div>`; }
+      default: return `<div class="oo-q">${label}${ro ? (v ? `<p class="oo-ans" dir="auto">${esc(v)}</p>` : `<p class="muted oo-none">—</p>`) : `<textarea class="input" rows="${q.kind === "list" ? 3 : 2}" data-ans-text="${q.id}" dir="auto" placeholder="${q.kind === "list" ? tx("نقطة في كل سطر") : ""}">${esc(v || "")}</textarea>`}</div>`;
+    }
+  };
+  const secs = m.template || [];
+  const total = secs.reduce((a, s) => a + (Number(s.minutes) || 0), 0);
+  const ov = openModal(`
+    <header class="oo-head">
+      <div class="oo-people">${avatar(boss)}${icon("meet", "sm")}${avatar(emp)}</div>
+      <div class="grow"><h2>${tx("اجتماع فردي مع {name}", { name: esc(other?.full_name || "") })}</h2>
+        <p class="meta">${icon("calendar", "sm")}${ooWhen(m.scheduled_at)}${series ? ` · ${tx("{n} دقيقة", { n: series.duration })}` : ""}${total ? ` · ${tx("الأقسام {n} دقيقة", { n: total })}` : ""} · ${m.status === "done" ? `<b class="ok">${tx("خلص")}</b>` : m.status === "cancelled" ? `<b class="bad">${tx("اتلغى")}</b>` : `<b class="brand">${tx("جاي")}</b>`}</p></div>
+    </header>
+    <nav class="oo-toc">${secs.map((s, i) => `<a href="#oo-s-${i}" data-toc="${i}">${esc(tx(s.title))}${s.minutes ? ` <small>${s.minutes}${tx("د")}</small>` : ""}</a>`).join("")}${mgr ? `<a href="#oo-priv" data-toc="priv">${icon("lock", "sm")}${tx("ملاحظاتي")}</a>` : ""}</nav>
+    <div class="oo-secs">
+      ${secs.map((s, i) => `<section class="oo-sec" id="oo-s-${i}"><h3><span class="oo-n">${i + 1}</span>${esc(tx(s.title))}${s.monthly ? `<em class="oo-month">${tx("شهري")}</em>` : ""}${s.minutes ? `<small>${tx("{n} دقيقة", { n: s.minutes })}</small>` : ""}</h3>${s.questions.map(qHtml).join("")}</section>`).join("")}
+      <section class="oo-sec"><h3>${icon("edit", "sm")}${tx("ملاحظات مشتركة")}<small>${tx("بيشوفها الاتنين")}</small></h3>${open ? `<textarea class="input" rows="4" id="oo-shared" dir="auto">${esc(m.shared_notes || "")}</textarea>` : m.shared_notes ? `<p class="oo-ans" dir="auto">${esc(m.shared_notes)}</p>` : `<p class="muted oo-none">—</p>`}</section>
+      ${mgr ? `<section class="oo-sec priv" id="oo-priv"><h3>${icon("lock", "sm")}${tx("ملاحظاتي الخاصة")}<small>${tx("ليك إنت بس، الموظف مش بيشوفها")}</small></h3><textarea class="input" rows="3" id="oo-private" dir="auto">${esc(state.oo.priv.get(m.id) || "")}</textarea></section>` : ""}
+    </div>
+    <p class="oo-saved muted" id="oo-saved" aria-live="polite"></p>
+    <div class="modal-foot">
+      ${mgr && open ? `<button type="button" class="btn ghost" id="oo-move">${icon("clock", "sm")}${tx("تأجيل")}</button><button type="button" class="btn ghost danger-text" id="oo-cancel">${icon("ban", "sm")}${tx("إلغاء المرة دي")}</button>` : ""}
+      <span class="spacer"></span>
+      <button type="button" class="btn" data-close>${tx("إغلاق")}</button>
+      ${mgr && open ? `<button type="button" class="btn primary" id="oo-finish">${icon("check", "sm")}${tx("إنهاء الاجتماع")}</button>` : ""}
+    </div>`, { label: tx("الاجتماع الفردي"), wide: true, onClose: () => { if (currentRoute().page === "oneonone") renderOneOnOne(); } });
+  const saved = () => { const s = $("#oo-saved", ov); if (s) { s.textContent = tx("اتحفظ"); clearTimeout(s._t); s._t = setTimeout(() => { s.textContent = ""; }, 1500); } };
+  const reopen = async () => { await loadOO(); const sc = $(".oo-secs", ov)?.parentElement?.scrollTop; closeModal(); await openOOMeeting(id); const md = $("#modal-root .modal"); if (md && sc) md.scrollTop = sc; };
+  const answer = async (key, value) => {
+    const { error } = await sb.rpc("oo_answer", { p_meeting: m.id, p_key: key, p_value: value });
+    if (error) return toast(friendly(error), true);
+    m.answers = { ...(m.answers || {}), [key]: value }; if (["mood", "workload", "clarity", "rating"].includes(key)) m[key] = value;
+    saved();
+  };
+  $("[data-close]", ov).onclick = closeModal;
+  $$("[data-toc]", ov).forEach((a) => a.onclick = (e) => { e.preventDefault(); $(a.getAttribute("href"), ov)?.scrollIntoView({ behavior: "smooth", block: "start" }); });
+  // summary
+  const sumBox = $("#oo-summary", ov);
+  if (sumBox) ooSummary(m).then((s) => { sumBox.innerHTML = ooSummaryHtml(s); }).catch(() => { sumBox.innerHTML = ""; });
+  // answers
+  $$("[data-ans]", ov).forEach((b) => b.onclick = () => {
+    const v = Number(b.dataset.val);
+    $$(`[data-ans="${b.dataset.ans}"]`, ov).forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", x === b); });
+    answer(b.dataset.ans, v);
+  });
+  $$("[data-ans-text]", ov).forEach((t) => t.oninput = () => debounced(t._save ||= () => answer(t.dataset.ansText, t.value.trim() ? t.value : null), 700));
+  const sh = $("#oo-shared", ov);
+  if (sh) sh.oninput = () => debounced(sh._save ||= async () => { const { error } = await sb.from("oo_meetings").update({ shared_notes: sh.value }).eq("id", m.id); if (error) toast(friendly(error), true); else { m.shared_notes = sh.value; saved(); } }, 700);
+  const pv = $("#oo-private", ov);
+  if (pv) pv.oninput = () => debounced(pv._save ||= async () => { const { error } = await sb.from("oo_private_notes").upsert({ meeting_id: m.id, manager_id: me, body: pv.value, updated_at: new Date().toISOString() }); if (error) toast(friendly(error), true); else { state.oo.priv.set(m.id, pv.value); saved(); } }, 700);
+  // agenda
+  $$("[data-ag-add]", ov).forEach((f) => f.onsubmit = async (e) => {
+    e.preventDefault(); const body = f.body.value.trim(); if (!body) return;
+    const { error } = await sb.from("oo_agenda").insert({ meeting_id: m.id, author_id: me, body });
+    if (error) return toast(friendly(error), true);
+    reopen();
+  });
+  $$("[data-ag-done]", ov).forEach((c) => c.onchange = async () => { const { error } = await sb.from("oo_agenda").update({ done: c.checked }).eq("id", c.dataset.agDone); if (error) toast(friendly(error), true); else { c.closest(".oo-ag").classList.toggle("done", c.checked); const a = state.oo.agenda.find((x) => x.id === c.dataset.agDone); if (a) a.done = c.checked; } });
+  $$("[data-ag-rm]", ov).forEach((b) => b.onclick = async (e) => { e.preventDefault(); const { error } = await sb.from("oo_agenda").delete().eq("id", b.dataset.agRm); if (error) return toast(friendly(error), true); reopen(); });
+  // actions
+  const af = $(".oo-act-add", ov);
+  if (af) af.onsubmit = async (e) => {
+    e.preventDefault(); const f = new FormData(af);
+    const { error } = await sb.from("oo_actions").insert({ meeting_id: m.id, title: String(f.get("title")).trim(), owner_id: f.get("owner"), due_date: f.get("due") || null, created_by: me });
+    if (error) return toast(friendly(error), true);
+    reopen();
+  };
+  $$("[data-act-done]", ov).forEach((c) => c.onchange = async () => { const { error } = await sb.from("oo_actions").update({ done: c.checked }).eq("id", c.dataset.actDone); if (error) toast(friendly(error), true); else c.closest(".oo-act").classList.toggle("done", c.checked); });
+  $$("[data-act-rm]", ov).forEach((b) => b.onclick = async () => { const { error } = await sb.from("oo_actions").delete().eq("id", b.dataset.actRm); if (error) return toast(friendly(error), true); reopen(); });
+  $$("[data-act-task]", ov).forEach((b) => b.onclick = () => { closeModal(); openTask(b.dataset.actTask); });
+  $$("[data-act-mk]", ov).forEach((b) => b.onclick = async () => {
+    const a = state.oo.actions.find((x) => x.id === b.dataset.actMk); if (!a) return;
+    b.disabled = true;
+    try {
+      const { data: t, error } = await sb.from("tasks").insert({ title: a.title, description: tx("من الاجتماع الفردي يوم {d}", { d: fmtDate(m.scheduled_at) }), deadline: a.due_date, priority: "medium", status: "todo", created_by: me }).select().single();
+      if (error) throw error;
+      const { error: e2 } = await sb.from("task_assignees").insert({ task_id: t.id, user_id: a.owner_id }); if (e2) throw e2;
+      const { error: e3 } = await sb.from("oo_actions").update({ task_id: t.id }).eq("id", a.id); if (e3) throw e3;
+      coreReload(); toast(tx("اتعملت مهمة لـ {name}", { name: profile(a.owner_id)?.full_name || "" })); reopen();
+    } catch (ex) { b.disabled = false; toast(friendly(ex), true); }
+  });
+  // kudos
+  const kf = $(".oo-kudo-add", ov);
+  if (kf) kf.onsubmit = async (e) => {
+    e.preventDefault(); const f = new FormData(kf), u = f.get("u"), r = String(f.get("r") || "").trim();
+    const { error } = await sb.rpc("oo_kudos", { p_meeting: m.id, p_user: u, p_reason: r });
+    if (error) return toast(friendly(error), true);
+    const list = [...(Array.isArray(m.answers?.kudos) ? m.answers.kudos : []), { u, r }];
+    await answer("kudos", list);
+    toast(tx("وصله شكرك"));
+    reopen();
+  };
+  // manager: move / cancel / finish
+  const mv = $("#oo-move", ov);
+  if (mv) mv.onclick = async () => {
+    const v = await promptDialog({ title: tx("تأجيل الاجتماع"), label: tx("الميعاد الجديد"), value: toLocalInput(m.scheduled_at), ok: tx("تأجيل"), ic: "clock", max: 30 });
+    if (!v) return;
+    const d = new Date(v); if (isNaN(d)) return toast(tx("الميعاد مش مظبوط"), true);
+    const { error } = await sb.from("oo_meetings").update({ scheduled_at: d.toISOString() }).eq("id", m.id);
+    if (error) return toast(friendly(error), true);
+    toast(tx("اتأجل، والموظف وصله إشعار")); reopen();
+  };
+  const cn = $("#oo-cancel", ov);
+  if (cn) cn.onclick = async () => {
+    if (!(await confirmDialog({ title: tx("تلغي الاجتماع ده بس؟"), body: tx("الأجندة هتترحل للاجتماع الجاي، والتكرار هيفضل شغال."), ok: tx("إلغاء المرة دي") }))) return;
+    const { error } = await sb.from("oo_meetings").update({ status: "cancelled" }).eq("id", m.id);
+    if (error) return toast(friendly(error), true);
+    await ooRollForward(m, series);
+    await loadOO(); closeModal(); toast(tx("اتلغى، والموظف وصله إشعار"));
+  };
+  const fin = $("#oo-finish", ov);
+  if (fin) fin.onclick = async () => {
+    if (!(await confirmDialog({ title: tx("تنهي الاجتماع؟"), body: tx("الملخص هيتحفظ، والنقط اللي ما اتكلمتوش فيها هتترحل للاجتماع الجاي، والاتنين هيوصلهم ملخص."), ok: tx("إنهاء"), danger: false, ic: "check" }))) return;
+    fin.disabled = true;
+    try {
+      const sum = await ooSummary(m);
+      await answer("_summary", sum);
+      const { error } = await sb.from("oo_meetings").update({ status: "done" }).eq("id", m.id); if (error) throw error;
+      await ooRollForward(m, series);
+      await loadOO(); closeModal(); toast(tx("خلص الاجتماع، والملخص اتبعت"));
+    } catch (ex) { fin.disabled = false; toast(friendly(ex), true); }
+  };
+}
+// after a meeting is closed or cancelled: make sure the next one exists and carry the open agenda over
+async function ooRollForward(m, series) {
+  let next = ooUpcoming((x) => x.manager_id === m.manager_id && x.employee_id === m.employee_id && x.id !== m.id)[0];
+  if (!next && series && series.active) {
+    let at = ooNextDate(series, m.scheduled_at);
+    while (at < new Date()) at = ooNextDate(series, at);
+    next = await ooCreateMeeting(series, at);
+  }
+  if (!next) return;
+  const open = state.oo.agenda.filter((a) => a.meeting_id === m.id && !a.done);
+  if (open.length) {
+    const { error } = await sb.from("oo_agenda").insert(open.map((a) => ({ meeting_id: next.id, author_id: a.author_id, body: a.body, carried: true })));
+    if (error) toast(friendly(error), true);
+  }
+}
+
+// home: one-to-ones that need me (an agenda to fill, a mood going down)
+function homeOOItems() {
+  if (!state.oo?.ready) return [];
+  const me = state.me.id, soon = Date.now() + 2 * 86400000, out = [];
+  ooUpcoming((m) => (m.manager_id === me || m.employee_id === me) && new Date(m.scheduled_at).getTime() < soon).forEach((m) => {
+    const mineAg = state.oo.agenda.some((a) => a.meeting_id === m.id && a.author_id === me);
+    out.push({ m, label: mineAg ? tx("اجتماعك الفردي مع {name} قرب", { name: esc(ooOther(m)?.full_name || "") }) : tx("ضيف نقطك لاجتماعك الفردي مع {name}", { name: esc(ooOther(m)?.full_name || "") }), sub: ooWhen(m.scheduled_at), tone: mineAg ? "brand" : "warn", ic: "meet" });
+  });
+  const reports = new Set(state.oo.series.filter((s) => s.manager_id === me).map((s) => s.employee_id));
+  reports.forEach((eid) => { if (ooMoodAlert(eid)) { const last = state.oo.meetings.filter((m) => m.manager_id === me && m.employee_id === eid && m.status === "done").sort((a, b) => new Date(b.scheduled_at) - new Date(a.scheduled_at))[0]; if (last) out.push({ m: last, label: tx("حالة {name} نازلة في آخر الاجتماعات", { name: esc(profile(eid)?.full_name || "") }), sub: tx("اتكلم معاه"), tone: "bad", ic: "alert" }); } });
+  return out;
+}
+
+/* =====================================================================
    Performance points (fair ranking) — used by the "الأداء" page and the home hero
    finished on time = priority points (high 15 · medium 10 · low 6),
    finished late / without a deadline = half, overdue right now = -2 each
@@ -3928,6 +4569,10 @@ function homeAttentionHtml() {
       <span class="at-body"><small>${okr ? tx("{name} حط لك هدف جديد", { name: who }) : tx("{name} ضافك على هدف مرحلي", { name: who })}</small><b>${esc(n.data?.title || "")}</b></span>
       ${icon("chev", "sm")}</button>`);
   });
+  homeOOItems().forEach(({ m, label, sub, tone, ic }) => items.push(`<button class="at-item at-${tone}" data-goto="#/oneonone?m=${m.id}">
+      <span class="at-ico">${icon(ic, "sm")}</span><span class="at-body"><small>${label}</small><b>${esc(sub)}</b></span>${icon("chev", "sm")}</button>`));
+  (state.notifs || []).filter((n) => !n.read_at && n.type === "kudos" && new Date(n.created_at) > fresh).forEach((n) => items.push(`<button class="at-item at-ok" data-goto="#/home" data-nid="${n.id}">
+      <span class="at-ico">${icon("trophy", "sm")}</span><span class="at-body"><small>${tx("{name} شكرك", { name: esc(profile(n.actor_id)?.full_name || "") })}</small><b>${esc(n.data?.reason || "🙏")}</b></span>${icon("chev", "sm")}</button>`));
   state.tasks.filter((t) => t.status === "blocked" && t.assignees.includes(me)).forEach((t) => add(t, "blk", "pause", "bad", tx("متوقفة — شوف إيه اللي موقفها")));
   return `<section class="lb-card hm-card">
     <header class="hm-head"><h2>${icon("bell")}<span>${tx("محتاج منك")}</span>${items.length ? `<span class="wk-n">${items.length}</span>` : ""}</h2></header>
@@ -3985,7 +4630,7 @@ function renderHome() {
     if (n && !n.read_at) { n.read_at = new Date().toISOString(); renderBell(); sb.from("notifications").update({ read_at: n.read_at }).eq("id", n.id).then(() => {}); }
     if (b.dataset.msOpen && msById(b.dataset.msOpen)) return openMilestone(b.dataset.msOpen);
     if (b.dataset.goto === "#/okrs") { state.okrTab = "mine"; state.okrQ = ""; }
-    location.hash = b.dataset.goto;
+    if (location.hash === b.dataset.goto) { state.animate = false; route(); } else location.hash = b.dataset.goto;
   });
   loadPoints(30).then((rows) => { const r = rows.find((x) => x.user_id === me.id); const b = $("#my-score b"); if (b) b.textContent = r ? r.points : "0"; }).catch(() => {});
   wirePushPrompt();
