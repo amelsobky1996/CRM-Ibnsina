@@ -3875,6 +3875,15 @@ const ooPair = (m) => state.oo.meetings.filter((x) => x.manager_id === m.manager
 const ooPrevDone = (m) => ooPair(m).filter((x) => x.status === "done" && x.id !== m.id && new Date(x.scheduled_at) < new Date(m.scheduled_at)).sort((a, b) => new Date(b.scheduled_at) - new Date(a.scheduled_at))[0];
 const ooUpcoming = (filter = () => true) => state.oo.meetings.filter((m) => m.status === "scheduled" && filter(m)).sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
 const ooWhen = (iso) => new Date(iso).toLocaleString(LOCALE(), { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" });
+// "upcoming" in plain words: today / tomorrow / in N days
+function ooWhenBadge(iso) {
+  const d = new Date(iso), t = new Date(); const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+  const n = Math.round((day(d) - day(t)) / 86400000);
+  if (n < 0) return tx("فات ميعاده");
+  if (n === 0) return d < t ? tx("فات ميعاده") : tx("النهارده");
+  if (n === 1) return tx("بكرة");
+  return tx("بعد {n} أيام", { n });
+}
 const ooOther = (m) => profile(m.manager_id === state.me.id ? m.employee_id : m.manager_id);
 const ooIsMgr = (m) => m.manager_id === state.me.id;
 const ooDone = (m) => (state.oo.meetings || []).filter((x) => x.status === "done");
@@ -3977,7 +3986,7 @@ const ooRow = (m, who) => {
   return `<button class="oo-row s-${m.status}" data-oo-m="${m.id}">
     <span class="oo-date"><b>${new Date(m.scheduled_at).toLocaleDateString(LOCALE(), { day: "numeric" })}</b><small>${new Date(m.scheduled_at).toLocaleDateString(LOCALE(), { month: "short" })}</small></span>
     <span class="grow"><b>${p ? esc(p.full_name) : ""}</b><small>${ooWhen(m.scheduled_at)}${agenda ? ` · ${tx("{n} نقطة في الأجندة", { n: agenda })}` : ""}</small></span>
-    ${m.status === "done" ? `${m.mood ? `<span class="oo-mood m${m.mood}" title="${tx("الحالة")}">${m.mood}/5</span>` : ""}<span class="oo-badge ok">${tx("خلص")}</span>` : m.status === "cancelled" ? `<span class="oo-badge">${tx("اتلغى")}</span>` : `<span class="oo-badge brand">${tx("جاي")}</span>`}
+    ${m.status === "done" ? `${m.mood ? `<span class="oo-mood m${m.mood}" title="${tx("الحالة")}">${m.mood}/5</span>` : ""}<span class="oo-badge ok">${tx("خلص")}</span>` : m.status === "cancelled" ? `<span class="oo-badge">${tx("اتلغى")}</span>` : `<span class="oo-badge brand" title="${tx("متجدول ولسه ما حصلش")}">${ooWhenBadge(m.scheduled_at)}</span>`}
     ${icon("chev", "sm")}</button>`;
 };
 function ooMineTab(body) {
@@ -3987,8 +3996,8 @@ function ooMineTab(body) {
   const series = state.oo.series.filter((s) => s.employee_id === me && s.active);
   body.innerHTML = list.length || series.length ? `
     ${series.map((s) => `<div class="oo-series-note">${icon("calendar", "sm")}${tx("اجتماعك مع {name} {c} يوم {d} الساعة {t}", { name: esc(profile(s.manager_id)?.full_name || ""), c: tx(OO_CAD[s.cadence][0]), d: tx(WEEKDAYS[s.weekday]), t: String(s.at_time).slice(0, 5) })}</div>`).join("")}
-    ${up.length ? `<h3 class="oo-h">${tx("الجاي")}</h3><div class="oo-list">${up.map((m) => ooRow(m, "mgr")).join("")}</div>` : ""}
-    ${past.length ? `<h3 class="oo-h">${tx("اللي فات")}</h3><div class="oo-list">${past.map((m) => ooRow(m, "mgr")).join("")}</div>` : ""}`
+    ${up.length ? `<h3 class="oo-h">${tx("الاجتماعات الجاية")}</h3><div class="oo-list">${up.map((m) => ooRow(m, "mgr")).join("")}</div>` : ""}
+    ${past.length ? `<h3 class="oo-h">${tx("الاجتماعات اللي فاتت")}</h3><div class="oo-list">${past.map((m) => ooRow(m, "mgr")).join("")}</div>` : ""}`
     : `<div class="empty"><div class="ill">${icon("meet")}</div><b>${tx("مفيش اجتماعات فردية ليك لسه")}</b>${tx("مديرك هو اللي بيحدد ميعادها.")}</div>`;
 }
 function ooSpark(vals, max = 5) {
@@ -4267,7 +4276,7 @@ async function openOOMeeting(id) {
     <header class="oo-head">
       <div class="oo-people">${avatar(boss)}${icon("meet", "sm")}${avatar(emp)}</div>
       <div class="grow"><h2>${tx("اجتماع فردي مع {name}", { name: esc(other?.full_name || "") })}</h2>
-        <p class="meta">${icon("calendar", "sm")}${ooWhen(m.scheduled_at)}${series ? ` · ${tx("{n} دقيقة", { n: series.duration })}` : ""}${total ? ` · ${tx("الأقسام {n} دقيقة", { n: total })}` : ""} · ${m.status === "done" ? `<b class="ok">${tx("خلص")}</b>` : m.status === "cancelled" ? `<b class="bad">${tx("اتلغى")}</b>` : `<b class="brand">${tx("جاي")}</b>`}</p></div>
+        <p class="meta">${icon("calendar", "sm")}${ooWhen(m.scheduled_at)}${series ? ` · ${tx("{n} دقيقة", { n: series.duration })}` : ""}${total ? ` · ${tx("الأقسام {n} دقيقة", { n: total })}` : ""} · ${m.status === "done" ? `<b class="ok">${tx("خلص")}</b>` : m.status === "cancelled" ? `<b class="bad">${tx("اتلغى")}</b>` : `<b class="brand">${ooWhenBadge(m.scheduled_at)}</b>`}</p></div>
     </header>
     <nav class="oo-toc">${secs.map((s, i) => `<a href="#oo-s-${i}" data-toc="${i}">${esc(tx(s.title))}${s.minutes ? ` <small>${s.minutes}${tx("د")}</small>` : ""}</a>`).join("")}${mgr ? `<a href="#oo-priv" data-toc="priv">${icon("lock", "sm")}${tx("ملاحظاتي")}</a>` : ""}</nav>
     <div class="oo-secs">
