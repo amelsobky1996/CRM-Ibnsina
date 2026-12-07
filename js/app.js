@@ -218,8 +218,13 @@ function isAncestor(mgr, emp) {
 const teamById = (id) => (state.teams || []).find((t) => t.id === id);
 const teamOf = (uid) => teamById(profile(uid)?.team_id);
 const myTeam = () => teamOf(state.me.id);
-const leadsTeamOf = (uid) => !!state.me && !!teamOf(uid) && teamOf(uid).manager_id === state.me.id;
-const ledTeams = () => (state.teams || []).filter((t) => t.manager_id === state.me.id);
+// a team can sit under another (DB v37): its chain upwards, and every team below it
+function teamChain(tid) { const out = []; let t = teamById(tid); while (t && out.length < 20 && !out.includes(t)) { out.push(t); t = teamById(t.parent_id); } return out; }
+const subTeams = (tid) => (state.teams || []).filter((t) => t.parent_id === tid);
+function teamDescendants(tid) { const out = []; const walk = (id, d) => { if (d > 20) return; subTeams(id).forEach((t) => { if (!out.includes(t)) { out.push(t); walk(t.id, d + 1); } }); }; walk(tid, 0); return out; }
+// the manager of a person's team, or of any team above it
+const leadsTeamOf = (uid) => !!state.me && teamChain(profile(uid)?.team_id).some((t) => t.manager_id === state.me.id);
+const ledTeams = () => { const top = (state.teams || []).filter((t) => t.manager_id === state.me.id); return [...new Set([...top, ...top.flatMap((t) => teamDescendants(t.id))])]; };
 const teamMembers = (tid) => state.profiles.filter((p) => p.active && p.team_id === tid);
 const teamChip = (t) => t ? `<span class="team-chip" style="--tc:${esc(t.color || "#0B6FC4")}">${esc(t.name)}</span>` : "";
 const isManager = () => state.me.is_admin || (state.children.get(state.me.id) || []).length > 0 || ledTeams().length > 0;
@@ -4499,11 +4504,13 @@ function renderTeams() {
   $("#view").innerHTML = `
     <div class="page-head"><div><h1>${tx("التيمات")}</h1><p>${tx("كل تيم ليه مديره ومشاريعه وغيابه وترتيبه. المهمة اللي بتروح لتيم تاني لازم صاحبها يقبلها.")}</p></div>
       ${admin ? `<div class="head-tools"><button class="btn primary" id="team-new">${icon("plus")}${tx("تيم جديد")}</button></div>` : ""}</div>
-    ${state.teams.length ? `<div class="team-grid ${state.animate ? "stagger" : ""}">${state.teams.map((t, i) => {
+    ${state.teams.length ? `<div class="team-grid ${state.animate ? "stagger" : ""}">${(() => { const out = []; const walk = (list, d) => list.sort((a, b) => a.name.localeCompare(b.name, "ar")).forEach((t) => { out.push(t); if (d < 20) walk(subTeams(t.id), d + 1); }); walk(state.teams.filter((t) => !t.parent_id || !teamById(t.parent_id)), 0); state.teams.forEach((t) => { if (!out.includes(t)) out.push(t); }); return out; })().map((t, i) => {
       const mem = teamMembers(t.id), mgr = profile(t.manager_id), projs = (state.projects || []).filter((p) => p.team_id === t.id && p.status !== "archived");
       return `<article class="team-card" style="--tc:${esc(t.color)};--i:${Math.min(i, 12)}">
         <header><span class="team-dot"></span><h3>${esc(t.name)}</h3>${t.id === state.me.team_id ? `<span class="oo-badge brand">${tx("تيمي")}</span>` : ""}
           ${admin ? `<button class="btn sm ghost" data-team-edit="${t.id}">${icon("edit", "sm")}${tx("تعديل")}</button>` : ""}</header>
+        ${t.parent_id && teamById(t.parent_id) ? `<div class="team-parent">${icon("chev", "sm")}${tx("تابع لـ {t}", { t: esc(teamChain(t.parent_id).reverse().map((y) => y.name).join(" › ")) })}</div>` : ""}
+        ${subTeams(t.id).length ? `<div class="team-parent">${icon("team", "sm")}${tx("تحته: {t}", { t: subTeams(t.id).map((y) => esc(y.name)).join("، ") })}</div>` : ""}
         <div class="team-mgr">${mgr ? `${avatar(mgr, "sm")}<span><small>${tx("مدير التيم")}</small><b>${esc(mgr.full_name)}</b></span>` : `<span class="muted">${tx("مفيش مدير متحدد")}</span>`}</div>
         <div class="team-mem">${mem.map((p) => `<span class="team-p" title="${esc(p.full_name)}">${avatar(p, "sm")}</span>`).join("")}<small>${tx("{n} عضو", { n: mem.length })}</small></div>
         <div class="team-meta"><span>${icon("projects", "sm")}${tx("{n} مشروع", { n: projs.length })}</span><span>${icon("calendar", "sm")}${(t.standup_days || []).slice().sort().map((d) => dayName(d)).join(LANG === "en" ? ", " : "، ") || "—"}</span></div>
@@ -4521,6 +4528,7 @@ function openTeamModal(t = null) {
     <form id="tmf">
       <label class="field"><span>${tx("اسم التيم")}</span><input class="input" name="name" maxlength="80" required value="${esc(t?.name || "")}"></label>
       <div class="field"><span>${tx("اللون")}</span><div class="swatches">${TEAM_COLORS.map((c) => `<label style="--c:${c}"><input type="radio" name="color" value="${c}" ${(t?.color || TEAM_COLORS[0]) === c ? "checked" : ""} aria-label="${c}"><span></span></label>`).join("")}</div></div>
+      <label class="field"><span>${tx("تابع لتيم")}</span><select class="input" name="parent_id"><option value="">${tx("تيم رئيسي (مش تابع لحد)")}</option>${state.teams.filter((x) => !t || (x.id !== t.id && !teamDescendants(t.id).includes(x))).map((x) => `<option value="${x.id}" ${t?.parent_id === x.id ? "selected" : ""}>${esc(teamChain(x.id).reverse().map((y) => y.name).join(" › "))}</option>`).join("")}</select></label>
       <label class="field"><span>${tx("مدير التيم")}</span><select class="input" name="manager_id"><option value="">${tx("من غير مدير")}</option>${active.map((p) => `<option value="${p.id}" ${t?.manager_id === p.id ? "selected" : ""}>${esc(p.full_name)}${p.job_title ? " — " + esc(p.job_title) : ""}</option>`).join("")}</select></label>
       <div class="field"><span>${tx("الأعضاء")}</span>${peoplePicker(members, active.map((p) => p.id))}<small class="hint">${tx("اللي في تيم تاني هيتنقل للتيم ده.")}</small></div>
       <div class="field"><span>${tx("أيام الاستاند أب")}</span><div class="day-chips">${[0, 1, 2, 3, 4, 5, 6].map((d) => `<label class="day-chip"><input type="checkbox" name="days" value="${d}" ${(t?.standup_days || [0, 1, 2, 3, 4]).includes(d) ? "checked" : ""}><span>${dayName(d)}</span></label>`).join("")}</div></div>
@@ -4539,7 +4547,7 @@ function openTeamModal(t = null) {
   $("#tmf", ov).onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target), err = (x) => { $("#tmf-err", ov).textContent = x; };
-    const row = { name: String(f.get("name")).trim(), color: f.get("color") || TEAM_COLORS[0], manager_id: f.get("manager_id") || null, standup_days: f.getAll("days").map(Number) };
+    const row = { name: String(f.get("name")).trim(), color: f.get("color") || TEAM_COLORS[0], manager_id: f.get("manager_id") || null, standup_days: f.getAll("days").map(Number), parent_id: f.get("parent_id") || null };
     const who = f.getAll("assignee");
     if (row.manager_id && !who.includes(row.manager_id)) who.push(row.manager_id);
     const btn = e.submitter; btn.disabled = true;
@@ -7466,22 +7474,27 @@ function orgTeamsHtml(collapsed, levels) {
       ${avatar(p, "lg")}<b>${esc(p.full_name)}</b><small>${esc(p.job_title || "—")}</small>${stats ? `<div class="org-stats">${stats}</div>` : ""}</div>`;
   };
   const byName = (a, b) => a.full_name.localeCompare(b.full_name, "ar");
-  const group = (key, name, color, mgr, members) => {
+  const people = state.profiles.filter((p) => p.active);
+  const membersOf = (tid) => people.filter((p) => p.team_id === tid);
+  // a team box → its manager → the members and the teams under it (DB v37)
+  const group = (key, name, color, mgr, members, subs = [], depth = 0) => {
     const rest = members.filter((p) => p.id !== mgr?.id).sort(byName);
-    const isCol = collapsed.has(key) && members.length;
-    (levels[1] = levels[1] || []).push(key);
-    const inner = mgr ? `<li>${card(mgr)}${rest.length ? `<ul>${rest.map((p) => `<li>${card(p)}</li>`).join("")}</ul>` : ""}</li>` : rest.map((p) => `<li>${card(p)}</li>`).join("");
+    const subHtml = subs.map((t) => group(t.id, t.name, t.color, profile(t.manager_id), membersOf(t.id), depth < 20 ? subTeams(t.id).sort((a, b) => a.name.localeCompare(b.name, "ar")) : [], depth + 1)).join("");
+    const total = members.length + subs.reduce((a, t) => a + membersOf(t.id).length + teamDescendants(t.id).reduce((b, x) => b + membersOf(x.id).length, 0), 0);
+    const isCol = collapsed.has(key) && (members.length || subs.length);
+    (levels[depth + 1] = levels[depth + 1] || []).push(key);
+    const below = rest.map((p) => `<li>${card(p)}</li>`).join("") + subHtml;
+    const inner = mgr ? `<li>${card(mgr)}${below ? `<ul>${below}</ul>` : ""}</li>` : below;
     return `<li class="${isCol ? "collapsed" : ""}">
-      <div class="org-team" style="--tc:${esc(color)}" dir="${LANG === "en" ? "ltr" : "rtl"}"><span class="team-dot"></span><b>${esc(name)}</b><small>${tx("{n} عضو", { n: members.length })}${mgr ? ` · ${tx("المدير: {name}", { name: esc(mgr.full_name) })}` : ""}</small></div>
-      ${members.length ? `<button class="org-toggle" data-toggle="${key}" data-count="${members.length}" aria-expanded="${!isCol}">${isCol ? `+${members.length}` : "−"}</button><ul>${inner}</ul>` : ""}
+      <div class="org-team ${depth ? "sub" : ""}" style="--tc:${esc(color)}" dir="${LANG === "en" ? "ltr" : "rtl"}"><span class="team-dot"></span><b>${esc(name)}</b><small>${tx("{n} عضو", { n: members.length })}${subs.length ? ` · ${tx("{n} تيم تابع", { n: subs.length })}` : ""}${mgr ? ` · ${tx("المدير: {name}", { name: esc(mgr.full_name) })}` : ""}</small></div>
+      ${inner ? `<button class="org-toggle" data-toggle="${key}" data-count="${total}" aria-expanded="${!isCol}">${isCol ? `+${total}` : "−"}</button><ul>${inner}</ul>` : ""}
     </li>`;
   };
-  const people = state.profiles.filter((p) => p.active);
-  const teams = [...state.teams].sort((a, b) => a.name.localeCompare(b.name, "ar"));
+  const tops = state.teams.filter((t) => !t.parent_id || !teamById(t.parent_id)).sort((a, b) => a.name.localeCompare(b.name, "ar"));
   const none = people.filter((p) => !p.team_id || !teamById(p.team_id));
   levels[0] = [1];
-  return `<li><div class="org-team org-root" dir="${LANG === "en" ? "ltr" : "rtl"}"><b>Ibnsina Pharma</b><small>${tx("{n} تيم · {m} موظف", { n: teams.length, m: people.length })}</small></div>
-    <ul>${teams.map((t) => group(t.id, t.name, t.color, profile(t.manager_id), people.filter((p) => p.team_id === t.id))).join("")}
+  return `<li><div class="org-team org-root" dir="${LANG === "en" ? "ltr" : "rtl"}"><b>Ibnsina Pharma</b><small>${tx("{n} تيم · {m} موظف", { n: state.teams.length, m: people.length })}</small></div>
+    <ul>${tops.map((t) => group(t.id, t.name, t.color, profile(t.manager_id), membersOf(t.id), subTeams(t.id).sort((a, b) => a.name.localeCompare(b.name, "ar")))).join("")}
       ${none.length ? group("none", tx("من غير تيم"), "#94A3B8", null, none) : ""}</ul></li>`;
 }
 function renderOrg() {
