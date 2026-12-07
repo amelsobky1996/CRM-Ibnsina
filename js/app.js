@@ -7491,11 +7491,10 @@ function orgTeamsHtml(collapsed, levels) {
     </li>`;
   };
   const tops = state.teams.filter((t) => !t.parent_id || !teamById(t.parent_id)).sort((a, b) => a.name.localeCompare(b.name, "ar"));
-  const none = people.filter((p) => !p.team_id || !teamById(p.team_id));
+  // people with no team stay out of the chart
   levels[0] = [1];
-  return `<li><div class="org-team org-root" dir="${LANG === "en" ? "ltr" : "rtl"}"><b>Ibnsina Pharma</b><small>${tx("{n} تيم · {m} موظف", { n: state.teams.length, m: people.length })}</small></div>
-    <ul>${tops.map((t) => group(t.id, t.name, t.color, profile(t.manager_id), membersOf(t.id), subTeams(t.id).sort((a, b) => a.name.localeCompare(b.name, "ar")))).join("")}
-      ${none.length ? group("none", tx("من غير تيم"), "#94A3B8", null, none) : ""}</ul></li>`;
+  return `<li><div class="org-team org-root" dir="${LANG === "en" ? "ltr" : "rtl"}"><b>Ibnsina Pharma</b><small>${tx("{n} تيم · {m} موظف", { n: state.teams.length, m: people.filter((p) => p.team_id && teamById(p.team_id)).length })}</small></div>
+    <ul>${tops.map((t) => group(t.id, t.name, t.color, profile(t.manager_id), membersOf(t.id), subTeams(t.id).sort((a, b) => a.name.localeCompare(b.name, "ar")))).join("")}</ul></li>`;
 }
 function renderOrg() {
   const me = state.me.id;
@@ -7536,7 +7535,7 @@ function renderOrg() {
 
   $("#view").innerHTML = `
     <div class="page-head hero">
-      <div><h1>الهيكل التنظيمي</h1><p>${byTeams ? tx("{n} تيم · {m} موظف", { n: state.teams.length, m: state.profiles.filter((p) => p.active).length }) : tx("{n} موظف · {m} مدير · {l} مستويات", { n: state.profiles.length, m: managers, l: levels.length })}</p></div>
+      <div><h1>الهيكل التنظيمي</h1><p>${byTeams ? tx("{n} تيم · {m} موظف", { n: state.teams.length, m: state.profiles.filter((p) => p.active && p.team_id && teamById(p.team_id)).length }) : tx("{n} موظف · {m} مدير · {l} مستويات", { n: state.profiles.length, m: managers, l: levels.length })}</p></div>
       <div class="org-tools">
         <button class="btn sm" id="org-expand">${icon("expand", "sm")}فتح الكل</button>
         <button class="btn sm" id="org-collapse">${icon("collapse", "sm")}طي الكل</button>
@@ -7576,7 +7575,7 @@ function renderOrg() {
   });
   $("#org-expand").onclick = () => { collapsed.clear(); state.animate = true; route(); };
   $("#org-collapse").onclick = () => {
-    if (byTeams) { state.teams.forEach((t) => collapsed.add(t.id)); collapsed.add("none"); state.animate = true; return route(); }
+    if (byTeams) { state.teams.forEach((t) => collapsed.add(t.id)); state.animate = true; return route(); }
     roots.forEach((r) => (state.children.get(r.id) || []).forEach((k) => { if ((state.children.get(k.id) || []).length) collapsed.add(k.id); }));
     state.animate = true; route();
   };
