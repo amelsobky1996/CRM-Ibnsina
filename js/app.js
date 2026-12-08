@@ -7479,17 +7479,32 @@ function orgTeamsHtml(collapsed, levels) {
   const people = state.profiles.filter((p) => p.active);
   // someone with no team shows in the team of their direct manager (or the nearest manager above who has one)
   const membersOf = (tid) => people.filter((p) => chartTeam(p) === tid);
-  // a team box → its manager → the members and the teams under it (DB v37)
+  // a team box → its manager → the people under them as in the reporting lines (manager_id),
+  // with the teams below hanging under whoever their manager reports to (DB v37)
   const group = (key, name, color, mgr, members, subs = [], depth = 0) => {
-    const rest = members.filter((p) => p.id !== mgr?.id).sort(byName);
-    const subHtml = subs.map((t) => group(t.id, t.name, t.color, profile(t.manager_id), membersOf(t.id), depth < 20 ? subTeams(t.id).sort((a, b) => a.name.localeCompare(b.name, "ar")) : [], depth + 1)).join("");
+    const inTeam = new Set(members.map((p) => p.id));
+    const top = mgr && inTeam.has(mgr.id) ? mgr : mgr;
+    const kidsOf = (id) => members.filter((p) => p.manager_id === id && p.id !== top?.id).sort(byName);
+    // people whose own manager isn't in this team hang under the team manager
+    const loose = members.filter((p) => p.id !== top?.id && !(p.manager_id && inTeam.has(p.manager_id) && p.manager_id !== p.id)).sort(byName);
+    const subsUnder = new Map();
+    subs.forEach((t) => { const m = profile(t.manager_id); const host = m && m.manager_id && inTeam.has(m.manager_id) && m.manager_id !== top?.id ? m.manager_id : "top"; if (!subsUnder.has(host)) subsUnder.set(host, []); subsUnder.get(host).push(t); });
+    const subHtml = (list) => (list || []).map((t) => group(t.id, t.name, t.color, profile(t.manager_id), membersOf(t.id), depth < 20 ? subTeams(t.id).sort((a, b) => a.name.localeCompare(b.name, "ar")) : [], depth + 1)).join("");
+    const seen = new Set();
+    const person = (p, d = 0) => {
+      if (seen.has(p.id) || d > 30) return ""; seen.add(p.id);
+      const below = kidsOf(p.id).map((k) => person(k, d + 1)).join("") + subHtml(subsUnder.get(p.id));
+      return `<li>${card(p)}${below ? `<ul>${below}</ul>` : ""}</li>`;
+    };
+    const roots = loose.map((p) => person(p)).join("");
+    const rest = members.filter((p) => p.id !== top?.id && !seen.has(p.id)).map((p) => person(p)).join(""); // anyone left by a loop
+    const below = roots + rest + subHtml(subsUnder.get("top"));
     const total = members.length + subs.reduce((a, t) => a + membersOf(t.id).length + teamDescendants(t.id).reduce((b, x) => b + membersOf(x.id).length, 0), 0);
     const isCol = collapsed.has(key) && (members.length || subs.length);
     (levels[depth + 1] = levels[depth + 1] || []).push(key);
-    const below = rest.map((p) => `<li>${card(p)}</li>`).join("") + subHtml;
-    const inner = mgr ? `<li>${card(mgr)}${below ? `<ul>${below}</ul>` : ""}</li>` : below;
+    const inner = top ? `<li>${card(top)}${below ? `<ul>${below}</ul>` : ""}</li>` : below;
     return `<li class="${isCol ? "collapsed" : ""}">
-      <div class="org-team ${depth ? "sub" : ""}" style="--tc:${esc(color)}" dir="${LANG === "en" ? "ltr" : "rtl"}"><span class="team-dot"></span><b>${esc(name)}</b><small>${tx("{n} عضو", { n: members.length })}${subs.length ? ` · ${tx("{n} تيم تابع", { n: subs.length })}` : ""}${mgr ? ` · ${tx("المدير: {name}", { name: esc(mgr.full_name) })}` : ""}</small></div>
+      <div class="org-team ${depth ? "sub" : ""}" style="--tc:${esc(color)}" dir="${LANG === "en" ? "ltr" : "rtl"}"><span class="team-dot"></span><b>${esc(name)}</b><small>${tx("{n} عضو", { n: members.length })}${subs.length ? ` · ${tx("{n} تيم تابع", { n: subs.length })}` : ""}${top ? ` · ${tx("المدير: {name}", { name: esc(top.full_name) })}` : ""}</small></div>
       ${inner ? `<button class="org-toggle" data-toggle="${key}" data-count="${total}" aria-expanded="${!isCol}">${isCol ? `+${total}` : "−"}</button><ul>${inner}</ul>` : ""}
     </li>`;
   };
