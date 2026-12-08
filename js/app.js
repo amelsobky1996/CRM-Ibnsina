@@ -7483,10 +7483,10 @@ function orgTeamsHtml(collapsed, levels) {
   // with the teams below hanging under whoever their manager reports to (DB v37)
   const group = (key, name, color, mgr, members, subs = [], depth = 0) => {
     const inTeam = new Set(members.map((p) => p.id));
-    const top = mgr && inTeam.has(mgr.id) ? mgr : mgr;
+    const top = mgr;
     const kidsOf = (id) => members.filter((p) => p.manager_id === id && p.id !== top?.id).sort(byName);
     // people whose own manager isn't in this team hang under the team manager
-    const loose = members.filter((p) => p.id !== top?.id && !(p.manager_id && inTeam.has(p.manager_id) && p.manager_id !== p.id)).sort(byName);
+    const loose = members.filter((p) => p.id !== top?.id && (!p.manager_id || p.manager_id === top?.id || p.manager_id === p.id || !inTeam.has(p.manager_id))).sort(byName);
     const subsUnder = new Map();
     subs.forEach((t) => { const m = profile(t.manager_id); const host = m && m.manager_id && inTeam.has(m.manager_id) && m.manager_id !== top?.id ? m.manager_id : "top"; if (!subsUnder.has(host)) subsUnder.set(host, []); subsUnder.get(host).push(t); });
     const subHtml = (list) => (list || []).map((t) => group(t.id, t.name, t.color, profile(t.manager_id), membersOf(t.id), depth < 20 ? subTeams(t.id).sort((a, b) => a.name.localeCompare(b.name, "ar")) : [], depth + 1)).join("");
@@ -7497,7 +7497,7 @@ function orgTeamsHtml(collapsed, levels) {
       return `<li>${card(p)}${below ? `<ul>${below}</ul>` : ""}</li>`;
     };
     const roots = loose.map((p) => person(p)).join("");
-    const rest = members.filter((p) => p.id !== top?.id && !seen.has(p.id)).map((p) => person(p)).join(""); // anyone left by a loop
+    const rest = members.filter((p) => p.id !== top?.id && !seen.has(p.id)).filter((p, _, arr) => !arr.some((q) => q.id === p.manager_id)).map((p) => person(p)).join("") + members.filter((p) => p.id !== top?.id && !seen.has(p.id)).map((p) => person(p)).join(""); // anyone left by a loop
     const below = roots + rest + subHtml(subsUnder.get("top"));
     const total = members.length + subs.reduce((a, t) => a + membersOf(t.id).length + teamDescendants(t.id).reduce((b, x) => b + membersOf(x.id).length, 0), 0);
     const isCol = collapsed.has(key) && (members.length || subs.length);
