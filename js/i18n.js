@@ -42,7 +42,7 @@ const EN = {
   // ---------- navigation / shell
   "القائمة الرئيسية": "Main menu", "المهام": "Tasks", "المشاريع": "Projects", "أداء الفريق": "Team performance",
   "الهيكل التنظيمي": "Org chart", "الموظفين": "Employees", "الإعدادات": "Settings",
-  "تغيير صورتي": "Change my photo", "تغيير كلمة السر": "Change password", "تسجيل الخروج": "Sign out", "المزيد": "More",
+  "تغيير صورتي": "Change my photo", "تغيير كلمة السر": "Change password", "تسجيل الخروج": "Sign out", "المزيد": "More", "تصدير الحضور والنقاط": "Export attendance & points", "PDF بيفتح شاشة الطباعة (اختار «Save as PDF»)، وExcel بينزل الملف على طول.": "PDF opens the print dialog (choose “Save as PDF”); Excel downloads the file right away.",
   "تابع لتيم": "Under team", "تيم رئيسي (مش تابع لحد)": "Top-level team", "تابع لـ {t}": "Under {t}", "تحته: {t}": "Sub-teams: {t}", "{n} تيم تابع": "{n} sub-team(s)",
   "{n} تيم · {m} موظف": "{n} teams · {m} people", "المدير: {name}": "Manager: {name}",
   "ألغِ المهمة": "Cancel the task",

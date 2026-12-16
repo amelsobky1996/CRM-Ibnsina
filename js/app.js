@@ -6261,7 +6261,7 @@ function openAttExport() {
   const A = state.att, cycles = cycleList(), cur = curCycle();
   const people = state.profiles.filter((p) => p.active).sort((a, b) => a.full_name.localeCompare(b.full_name, "ar"));
   const ov = openModal(`
-    <h2>${icon("download")} ${tx("تصدير الحضور والنقاط PDF")}</h2>
+    <h2>${icon("download")} ${tx("تصدير الحضور والنقاط")}</h2>
     <form id="ax-form">
       <div class="field"><span>${tx("الفترة")}</span>
         <div class="seg" role="radiogroup">
@@ -6276,19 +6276,20 @@ function openAttExport() {
       </div>
       <label class="field"><span>${tx("الموظفين")}</span>
         <select class="input" name="user"><option value="">${tx("كل الموظفين")}</option>${people.map((p) => `<option value="${p.id}">${esc(p.full_name)}</option>`).join("")}</select></label>
-      <p class="meta" style="margin:0 0 12px">${tx("هيفتح شاشة الطباعة، اختار منها «Save as PDF» أو «حفظ كـ PDF».")}</p>
+      <p class="meta" style="margin:0 0 12px">${tx("PDF بيفتح شاشة الطباعة (اختار «Save as PDF»)، وExcel بينزل الملف على طول.")}</p>
       <p class="err" id="ax-err"></p>
       <div class="modal-foot">
         <button type="button" class="btn ghost" data-close>إلغاء</button>
-        <button class="btn primary" type="submit">${icon("printer")}${tx("تصدير PDF")}</button>
+        <button class="btn" type="submit" value="xlsx">${icon("download", "sm")}Excel</button>
+        <button class="btn primary" type="submit" value="pdf">${icon("printer")}${tx("تصدير PDF")}</button>
       </div>
-    </form>`, { label: tx("تصدير الحضور والنقاط PDF") });
+    </form>`, { label: tx("تصدير الحضور والنقاط") });
   $("[data-close]", ov).onclick = closeModal;
   $$('input[name="mode"]', ov).forEach((r) => r.onchange = () => {
     const range = $('input[name="mode"]:checked', ov).value === "range";
     $("#ax-range", ov).hidden = !range; $("#ax-cycle", ov).hidden = range;
   });
-  $("#ax-form", ov).onsubmit = (e) => {
+  $("#ax-form", ov).onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
     let from, to, cycle = null;
@@ -6300,9 +6301,56 @@ function openAttExport() {
       if (from === cycleStartOf(from) && to === cycleEndOf(from)) cycle = from;
     }
     const R = buildAttReport({ from, to, cycle, userId: String(f.get("user") || "") || null });
+    if (e.submitter?.value === "xlsx") {
+      const btn = e.submitter; btn.disabled = true;
+      const ok = await exportAttXlsx(R);
+      btn.disabled = false;
+      if (ok) closeModal();
+      return;
+    }
     closeModal();
     printDoc(attReportHtml(R), `${tx("الحضور والنقاط")} ${from} - ${to}`);
   };
+}
+
+async function exportAttXlsx(R) {
+  try {
+    const XLSX = await loadXlsx();
+    const one = R.userId && R.list[0];
+    const wb = XLSX.utils.book_new();
+    const sheet = (rows, widths) => { const ws = XLSX.utils.aoa_to_sheet(rows); ws["!cols"] = widths.map((w) => ({ wch: w })); return ws; };
+    const period = R.cycle ? tx("دورة {range}", { range: cycleLabel(R.cycle) }) : tx("من {a} لـ {b}", { a: R.from, b: R.to });
+    const pct = (v) => v === null ? "—" : v + "%";
+    const byDay = new Map();
+    R.rowsR.forEach((r) => { if (!byDay.has(r.day)) byDay.set(r.day, []); byDay.get(r.day).push(r); });
+    XLSX.utils.book_append_sheet(wb, sheet([
+      [tx("تقرير الحضور والنقاط") + (one ? " — " + one.p.full_name : ""), period],
+      [],
+      [tx("استاند أب متسجل"), R.sessions.length],
+      [tx("مرات حضور"), R.totP],
+      [tx("مرات غياب"), R.totA],
+      [tx("نسبة الحضور"), pct(R.rate)],
+    ], [30, 30]), tx("الملخص"));
+    XLSX.utils.book_append_sheet(wb, sheet([
+      ["#", tx("الموظف"), tx("المسمى الوظيفي"), tx("التيم"), tx("حضور"), tx("غياب"), tx("نسبة الحضور"), tx("خصم الغياب"), tx("خصم التكرار"), tx("نقاط شكر"), R.cycle ? tx("الرصيد") : tx("صافي التغيير")],
+      ...R.list.map((x, i) => [i + 1, x.p.full_name, x.p.job_title || "", teamOf(x.p.id)?.name || "", x.present, x.absent, pct(x.rate), x.absDed, x.repDed, x.thanks, R.cycle ? x.balance : x.net]),
+    ], [5, 24, 22, 20, 8, 8, 12, 12, 12, 10, 12]), tx("نقاط الموظفين"));
+    const evRows = R.list.flatMap((x) => x.events.map((e) => [x.p.full_name, e.day, e.kind === "abs" ? tx("غياب عن الاستاند أب") : e.kind === "rep" ? tx("خصم تكرار الغياب ({n} غيابات في الدورة)", { n: e.n }) : tx("نقاط شكر") + (e.reason ? " — " + e.reason : ""), e.pts]));
+    XLSX.utils.book_append_sheet(wb, sheet([[tx("الموظف"), tx("اليوم"), tx("البند"), tx("النقاط")], ...evRows], [24, 12, 40, 10]), tx("تفاصيل النقاط"));
+    XLSX.utils.book_append_sheet(wb, sheet([
+      [tx("اليوم"), tx("حضور"), tx("غياب"), one ? tx("الحالة") : tx("الغايبين")],
+      ...R.sessions.map((ss) => {
+        const rows = byDay.get(ss.day) || [];
+        const absP = rows.filter((r) => r.status === "absent").map((r) => profile(r.user_id)).filter(Boolean);
+        const mine = one && rows.find((r) => r.user_id === one.p.id);
+        return [ss.day, rows.length - absP.length, absP.length, one ? (mine ? (mine.status === "absent" ? tx("غايب") : tx("حاضر")) : "—") : absP.length ? absP.map((p) => p.full_name).join("، ") : tx("الكل حضر")];
+      }),
+    ], [12, 8, 8, 60]), tx("سجل الاستاند أب"));
+    if (LANG !== "en") wb.Workbook = { Views: [{ RTL: true }] };
+    XLSX.writeFile(wb, `attendance-${R.from}_${R.to}${one ? "-" + (one.p.username || "") : ""}.xlsx`);
+    toast("اتنزل ملف الإكسل");
+    return true;
+  } catch (e) { toast(friendly(e), true); return false; }
 }
 
 function printDoc(html, title) {
