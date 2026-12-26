@@ -979,6 +979,7 @@ function renderShell() {
         <button type="button" class="hsearch" id="hsearch" aria-label="${tx("بحث")}">${icon("search", "sm")}<span>${tx("دوّر على أي حاجة…")}</span><kbd>Ctrl K</kbd></button>
         <div class="hdr-tools" id="side-me"></div>
       </header>
+      <div class="bday" id="bday" hidden role="status"></div>
       <main class="main" id="view"></main>
       <nav class="tabbar" id="tabbar" aria-label="${tx("القائمة الرئيسية")}"></nav>
     </div>
@@ -1078,6 +1079,7 @@ function renderNav() {
     </div>`;
   $("#hdr-new").onclick = () => openNewTask();
   renderBell();
+  renderBirthday();
   const acctBtn = $("#acct-btn"), acctMenu = $("#acct-menu");
   const closeAcct = () => { acctMenu.hidden = true; acctBtn.setAttribute("aria-expanded", "false"); };
   acctBtn.onclick = (e) => {
@@ -4879,6 +4881,7 @@ function renderHome() {
         ${homeWeekHtml(myOpen)}
       </div>
       <aside class="side-col">
+        ${homeBirthdaysHtml()}
         ${homeStandupHtml()}
         ${homeGoalsHtml()}
         ${homePointsCard()}
@@ -7448,6 +7451,7 @@ function renderSettings() {
         <div class="me-row">
           ${avatar(state.me, "lg")}
           <div class="grow"><b>${esc(state.me.full_name)}</b><small>${esc(state.me.job_title || "")} · <span dir="ltr">${esc(state.me.username)}</span></small></div>
+          ${"birth_date" in state.me ? `<label class="bd-field"><span>${tx("تاريخ الميلاد")}</span><input class="input sm" type="date" id="set-bday" value="${esc(state.me.birth_date || "")}" max="${cairoToday()}" min="1930-01-01"></label>` : ""}
           <button class="btn sm" id="set-photo">${icon("user", "sm")}<span>تغيير صورتي</span></button>
           <button class="btn sm" id="set-pass">${icon("lock", "sm")}<span>تغيير كلمة السر</span></button>
         </div>
@@ -7476,6 +7480,14 @@ function renderSettings() {
     toast(tx("اتحفظت الإعدادات"));
   });
   $("#set-pass").onclick = () => openPasswordModal(state.me);
+  const sbd = $("#set-bday");
+  if (sbd) sbd.onchange = async () => {
+    const v = sbd.value || null;
+    const { error } = await sb.from("profiles").update({ birth_date: v }).eq("id", state.me.id);
+    if (error) return toast(friendly(error), true);
+    state.me.birth_date = v; await loadProfiles(); state.me = profile(state.me.id); renderBirthday();
+    toast(v ? tx("اتحفظ تاريخ ميلادك 🎂") : tx("اتشال تاريخ الميلاد"));
+  };
   $("#set-photo").onclick = () => pickPhoto(async (file) => {
     try { await uploadAvatar(state.me.id, file); await loadProfiles(); state.animate = false; route(); toast("اتغيرت الصورة"); }
     catch (e) { toast(friendly(e), true); }
@@ -7767,7 +7779,8 @@ function openUserModal(user = null) {
             ${Object.entries(GENDER).map(([k, l]) => `<label><input type="radio" name="gender" value="${k}" ${user?.gender === k ? "checked" : ""}><span>${k === "female" ? "♀" : "♂"} ${l}</span></label>`).join("")}
           </div></div>
       </div>
-      <label class="field"><span>المدير المباشر</span><select class="input" name="manager_id">${managerOptions(user)}</select></label>
+      <div class="${"birth_date" in state.me ? "row2" : ""}"><label class="field"><span>المدير المباشر</span><select class="input" name="manager_id">${managerOptions(user)}</select></label>
+      ${"birth_date" in state.me ? `<label class="field"><span>${tx("تاريخ الميلاد")} <em class="hint-inline">${tx("اختياري")}</em></span><input class="input" type="date" name="birth_date" value="${esc(user?.birth_date || "")}" max="${cairoToday()}" min="1930-01-01"></label>` : ""}</div>
       ${isNew ? `
       <div class="row2">
         <label class="field"><span>اسم المستخدم</span><input class="input" name="username" dir="ltr" autocapitalize="none" autocomplete="off" placeholder="ahmed.ali" required></label>
@@ -7817,10 +7830,10 @@ function openUserModal(user = null) {
         if (password.length < 8) throw new Error("كلمة السر 8 حروف على الأقل");
         const r = await adminCall({ action: "create", username, password, full_name, job_title, manager_id });
         id = r.id;
-        const { error: ge } = await sb.from("profiles").update({ gender }).eq("id", id);
+        const { error: ge } = await sb.from("profiles").update({ gender, ...("birth_date" in state.me ? { birth_date: f.get("birth_date") || null } : {}) }).eq("id", id);
         if (ge) throw ge;
       } else {
-        const { error } = await sb.from("profiles").update({ full_name, job_title, manager_id, gender }).eq("id", id);
+        const { error } = await sb.from("profiles").update({ full_name, job_title, manager_id, gender, ...("birth_date" in state.me ? { birth_date: f.get("birth_date") || null } : {}) }).eq("id", id);
         if (error) throw error;
       }
       if (state.me.is_admin && f.has("is_admin") !== !!user?.is_admin && (!user || user.id !== state.me.id)) {
@@ -8412,4 +8425,57 @@ const navPref = () => state.me?.pref_nav || localStorage.getItem("dtt.nav") || "
 async function suRealtime() {
   await loadStandups();
   if (currentRoute().page === "standup" && !$("#su-form textarea:focus") && !$("#modal-root").innerHTML) { state.animate = false; renderStandup(); }
+}
+
+/* ---------- birthdays (DB v39): a banner all day + balloons on the day ---------- */
+function isBirthday(p, day = cairoToday()) {
+  if (!p?.birth_date) return false;
+  const md = p.birth_date.slice(5), [y, m, d] = day.split("-").map(Number);
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  return md === day.slice(5) || (md === "02-29" && !leap && m === 2 && d === 28);
+}
+const ageOn = (p) => { const b = p.birth_date, t = cairoToday(); if (!b || b.startsWith("1900")) return null; return Number(t.slice(0, 4)) - Number(b.slice(0, 4)); };
+function renderBirthday() {
+  const host = $("#bday"); if (!host) return;
+  const me = state.me;
+  if (!isBirthday(me)) { host.hidden = true; host.innerHTML = ""; return; }
+  const first = me.full_name.split(" ")[0], f = me.gender === "female";
+  host.hidden = false;
+  host.innerHTML = `<div class="bday-in">
+    <span class="bday-cake" aria-hidden="true">🎂</span>
+    <div class="bday-t"><b>${f ? tx("كل سنة وانتي طيبة يا {name}!", { name: esc(first) }) : tx("كل سنة وانت طيب يا {name}!", { name: esc(first) })}</b>
+      <span>${tx("عيد ميلاد سعيد 🎉 الفريق كله بيتمنالك سنة حلوة مليانة نجاح وفرحة.")}</span></div>
+    <button type="button" class="bday-btn" id="bday-again" aria-label="${tx("بلالين تاني")}" title="${tx("بلالين تاني")}">🎈</button>
+  </div>`;
+  $("#bday-again").onclick = () => balloons();
+  const key = "dtt.bday." + cairoToday();
+  if (!sessionStorage.getItem(key)) { sessionStorage.setItem(key, "1"); setTimeout(balloons, 500); }
+}
+function balloons() {
+  if (reduceMotion) return;
+  $("#balloons")?.remove();
+  const box = document.createElement("div"); box.id = "balloons"; box.setAttribute("aria-hidden", "true");
+  const colors = ["#0B6FC4", "#2B8BE0", "#E2457A", "#F2B705", "#17996A", "#7A4FD0", "#F2762E", "#4A5DA8"];
+  let html = "";
+  for (let i = 0; i < 26; i++) {
+    const c = colors[i % colors.length], x = Math.round(Math.random() * 96), dur = (6 + Math.random() * 5).toFixed(2), delay = (Math.random() * 2.6).toFixed(2), sc = (0.7 + Math.random() * 0.6).toFixed(2), sway = Math.round(20 + Math.random() * 50);
+    html += `<span class="bl" style="--x:${x}vw;--c:${c};--d:${dur}s;--w:${delay}s;--s:${sc};--sw:${sway}px"><i></i></span>`;
+  }
+  for (let i = 0; i < 40; i++) {
+    const c = colors[i % colors.length], x = Math.round(Math.random() * 100), dur = (2.6 + Math.random() * 2.4).toFixed(2), delay = (Math.random() * 1.2).toFixed(2), r = Math.round(Math.random() * 360);
+    html += `<span class="cf" style="--x:${x}vw;--c:${c};--d:${dur}s;--w:${delay}s;--r:${r}deg"></span>`;
+  }
+  box.innerHTML = html;
+  document.body.append(box);
+  box.addEventListener("click", () => box.remove());
+  setTimeout(() => box.remove(), 14000);
+}
+// colleagues with a birthday today (home)
+function homeBirthdaysHtml() {
+  const list = state.profiles.filter((p) => p.active && p.id !== state.me.id && isBirthday(p));
+  if (!list.length) return "";
+  return `<section class="lb-card hm-card bday-card">
+    <header class="hm-head"><h2><span aria-hidden="true">🎂</span><span>${tx("أعياد ميلاد النهارده")}</span></h2></header>
+    <div class="bday-list">${list.map((p) => `<div class="bday-p">${avatar(p, "sm")}<b>${esc(p.full_name)}</b><a class="btn sm" href="#/chat?with=${p.id}">${tx("قوله كل سنة وانت طيب")}</a></div>`).join("")}</div>
+  </section>`;
 }

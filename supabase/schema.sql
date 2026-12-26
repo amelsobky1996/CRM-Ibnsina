@@ -4225,3 +4225,6 @@ do $$ begin
   perform cron.schedule('manager-digest', '0 12 * * 4', $c$ select public.manager_digest(); $c$);
 exception when others then raise notice 'cron not available: %', sqlerrm;
 end $$;
+
+-- 25. v39 — birthday
+alter table public.profiles add column if not exists birth_date date check (birth_date is null or (birth_date >= date '1930-01-01' and birth_date <= current_date));
