@@ -1,0 +1,7 @@
+{
+  "name": "dtt-tests",
+  "private": true,
+  "description": "UI tests on an in-memory fake backend (no real data, no network)",
+  "scripts": { "test": "node smoke.js && node flows.js", "smoke": "node smoke.js", "flows": "node flows.js" },
+  "devDependencies": { "playwright": "^1.47.0" }
+}

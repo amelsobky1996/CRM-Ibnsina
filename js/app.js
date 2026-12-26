@@ -331,6 +331,7 @@ function taskCol(t) {
   return cols.find((x) => x.kind === t.status) || null;
 }
 const statusPill = (t) => {
+  if (t.approval_state === "pending" && t.status === "done") return `<span class="pill appr-pill">${icon("eye", "sm")}${tx("مستنية موافقة")}</span>`;
   const c = taskCol(t);
   return c ? `<span class="pill s-col" style="--sc:${esc(c.color)}">${esc(c.name)}</span>` : `<span class="pill s-${t.status}">${STATUS[t.status]}</span>`;
 };
@@ -536,7 +537,7 @@ async function boot(userId) {
     if (!state.me) throw new Error("لا يوجد ملف موظف مرتبط بهذا الحساب");
     if (!state.me.active) return logout("الحساب ده موقوف. كلّم مديرك.");
     syncPrefsFromProfile();
-    await Promise.all([loadTasks(), loadProjects(), loadStatuses(), loadNotifs(), loadMessages(), loadAttMeta(), loadGroups().catch((e) => console.error(e)), loadPlans().catch((e) => console.error(e)), loadOO().catch((e) => console.error(e)), loadTeams()]);
+    await Promise.all([loadTasks(), loadProjects(), loadStatuses(), loadNotifs(), loadMessages(), loadAttMeta(), loadGroups().catch((e) => console.error(e)), loadPlans().catch((e) => console.error(e)), loadOO().catch((e) => console.error(e)), loadTeams(), loadV38().catch((e) => console.error(e))]);
     renderShell();
     subscribe();
     syncPush();
@@ -609,7 +610,7 @@ addEventListener("focus", () => { if (chans.some((c) => c.state !== "joined")) c
 // data still refreshes, and the page repaints as soon as that window closes.
 let coreRepaintPending = false;
 const coreDataSig = () => JSON.stringify([
-  state.tasks.map((t) => [t.id, t.updated_at, t.assignees.join(","), (state.links || []).length]),
+  state.tasks.map((t) => [t.id, t.updated_at, t.approval_state, t.assignees.join(","), (state.links || []).length]),
   (state.archived || []).map((t) => [t.id, t.updated_at]),
   (state.delReqs || []).map((r) => r.id),
   state.projects.map((p) => [p.id, p.updated_at || p.name, p.status, p.lead_id, p.position]),
@@ -628,7 +629,7 @@ function coreReload(force = false) {
   reloadTimer = setTimeout(async () => {
     if (!state.me) return;
     const before = coreDataSig();
-    try { await Promise.all([loadProfiles(), loadTasks(), loadProjects(), loadStatuses(), loadPlans().catch(() => {}), loadOO().catch(() => {}), loadTeams()]); }
+    try { await Promise.all([loadProfiles(), loadTasks(), loadProjects(), loadStatuses(), loadPlans().catch(() => {}), loadOO().catch(() => {}), loadTeams(), V38() ? loadRecurrences().catch(() => {}) : null]); }
     catch (e) { console.error(e); return; }
     tasksSig = null;
     if (coreDataSig() === before && !force) return; // nothing changed: don't disturb the page
@@ -700,6 +701,9 @@ function subscribe() {
       for (const table of ["tasks", "task_assignees", "task_links", "profiles", "projects", "task_statuses", "task_delete_requests", ...(state.plansReady ? ["milestones", "milestone_members", "okrs", "okr_members", "deliverables"] : []), ...(state.oo?.ready ? ["oo_meetings", "oo_agenda", "oo_actions", "oo_series"] : []), ...(state.teamsReady ? ["teams", "task_handoffs"] : [])])
         ch.on("postgres_changes", { event: "*", schema: "public", table }, reload);
     }],
+    ...(V38() ? [["standups", (ch) => {
+      ch.on("postgres_changes", { event: "*", schema: "public", table: "standups" }, () => debounced(suRealtime, 500));
+    }]] : []),
     ["att", (ch) => {
       for (const table of ["attendance_sessions", "points_awards", "attendance_takers", "standup_settings"])
         ch.on("postgres_changes", { event: "*", schema: "public", table }, attReload);
@@ -963,22 +967,20 @@ document.addEventListener("keydown", (e) => {
 
 function renderShell() {
   splashDone();
+  applyNavLayout(navPref());
   $("#root").innerHTML = `
     <div class="app">
-      <aside class="side brand-bg">
-        <a class="side-brand" href="#/home" title="الرئيسية" aria-label="الرئيسية">
-          <img class="side-logo" src="assets/logo-white.png" alt="Ibnsina Pharma">
-          <div class="side-product">Digital Team Tasks Tracker</div>
+      <header class="hdr" id="hdr">
+        <a class="hdr-brand" href="#/home" title="${tx("الرئيسية")}" aria-label="${tx("الرئيسية")}">
+          <img class="hdr-logo" src="assets/logo-white.png" alt="Ibnsina Pharma">
+          <span class="hdr-product">Digital Team<br>Tasks Tracker</span>
         </a>
-        <nav class="nav" id="nav" aria-label="القائمة الرئيسية"></nav>
-        <div class="nav-more" id="nav-more" hidden>
-          <button class="nav-more-btn" id="nav-more-btn" aria-haspopup="menu" aria-expanded="false">${icon("grid", "sm")}<span>المزيد</span></button>
-          <div class="nav-menu" id="nav-menu" role="menu" hidden></div>
-        </div>
-        <div class="side-me" id="side-me"></div>
-      </aside>
+        <nav class="tnav" id="nav" aria-label="${tx("القائمة الرئيسية")}"></nav>
+        <button type="button" class="hsearch" id="hsearch" aria-label="${tx("بحث")}">${icon("search", "sm")}<span>${tx("دوّر على أي حاجة…")}</span><kbd>Ctrl K</kbd></button>
+        <div class="hdr-tools" id="side-me"></div>
+      </header>
       <main class="main" id="view"></main>
-      <nav class="tabbar" id="tabbar" aria-label="القائمة الرئيسية"></nav>
+      <nav class="tabbar" id="tabbar" aria-label="${tx("القائمة الرئيسية")}"></nav>
     </div>
     <div class="chat-heads" id="chat-heads" aria-live="polite"></div>
     <div class="ch-trash" id="ch-trash" aria-hidden="true">${icon("close")}</div>
@@ -986,36 +988,76 @@ function renderShell() {
       <span class="fab-ic">${icon("plus")}</span><span class="fab-label">${tx("مهمة جديدة")}</span><kbd class="fab-key">N</kbd>
     </button>`;
   wireFab();
+  $("#hsearch").onclick = () => openSearch();
   window.onhashchange = () => { state.animate = true; route(); };
-  window.onresize = () => { placeTabPill(document); sizeBoard(); sizeChat(); fitNav(); };
+  window.onresize = () => { placeTabPill(document); sizeBoard(); sizeChat(); applyNavLayout(navPref()); };
   state.animate = true;
   route();
 }
 
+function navModel() {
+  const myOpen = state.tasks.filter((t) => t.assignees.includes(state.me.id) && t.status !== "done" && t.status !== "backlog").length;
+  const mgr = isManager();
+  const it = (k, l, ic, n, d = "") => ({ k, l, ic, n, d });
+  return [
+    it("home", "الرئيسية", "home"),
+    it("tasks", "المهام", "tasks", myOpen),
+    it("timeline", "الجدول الزمني", "calendar"),
+    { g: "team", l: "الفريق", ic: "users", items: [
+      V38() && it("standup", "الاستاند أب", "mic", 0, "تحديثات الفريق اليومية"),
+      it("chat", "المحادثات", "chat", "chat", "رسايل فردية وجروبات"),
+      it("oneonone", "الاجتماعات الفردية", "meet", 0, "One-to-One"),
+      it("attendance", "الحضور والنقاط", "trophy", 0, "الغياب ونقاط الدورة"),
+      state.teamsReady && it("teams", "التيمات", "team", 0, "كل تيم بمديره وأعضائه"),
+      it("org", "الهيكل التنظيمي", "org", 0, "مين تبع مين"),
+      mgr && it("users", "الموظفين", "users", 0, "الحسابات والصلاحيات")].filter(Boolean) },
+    { g: "plan", l: "التخطيط", ic: "target", items: [
+      state.plansReady && it("okrs", "الأهداف", "target", 0, "أهداف ربع سنوية"),
+      state.plansReady && it("milestones", "الأهداف المرحلية", "flag", 0, "محطات الشغل الكبيرة"),
+      it("projects", "المشاريع", "projects", 0, "كل المشاريع وتقدمها")].filter(Boolean) },
+    { g: "reports", l: "التقارير", ic: "chart", items: [
+      it("performance", "الأداء", "chart", 0, "ترتيب النقاط"),
+      V38() && it("insights", "فين الشغل بيقف", "clock", 0, "الوقت في كل حالة"),
+      it("weekly", "التقرير الأسبوعي", "report", 0, "تحديثات كل مشروع"),
+      mgr && it("reports", "تقرير الفريق", "download", 0, "المسلّم والمتأخر"),
+      mgr && it("team", "أداء الفريق", "users", 0, "مهام كل موظف تحتك"),
+      V38() && it("review", "التقييم الربع سنوي", "checklist", 0, "صفحة لكل موظف كل ربع")].filter(Boolean) },
+  ];
+}
+
 function renderNav() {
   if (!$("#nav")) return;
-  const r = currentRoute();
-  const myOpen = state.tasks.filter((t) => t.assignees.includes(state.me.id) && t.status !== "done").length;
-  const items = [["home", "الرئيسية", "home"], ["tasks", "المهام", "tasks", myOpen], ...(state.plansReady ? [["milestones", "الأهداف المرحلية", "flag"], ["okrs", "الأهداف", "target"]] : []), ["chat", "المحادثات", "chat", "chat"], ["projects", "المشاريع", "projects"], ...(state.teamsReady ? [["teams", "التيمات", "team"]] : []), ["weekly", "التقرير الأسبوعي", "report"], ["performance", "الأداء", "chart"], ["oneonone", "الاجتماعات الفردية", "meet"], ["attendance", "الحضور والنقاط", "trophy"]];
-  if (isManager()) items.push(["reports", "التقارير", "report"]);
-  if (isManager()) items.push(["team", "أداء الفريق", "team"]);
-  items.push(["org", "الهيكل التنظيمي", "org"]);
-  if (isManager()) items.push(["users", "الموظفين", "users"]);
-  items.push(["settings", "الإعدادات", "settings"]);
-  $("#nav").innerHTML = `<span class="nav-ind" aria-hidden="true"></span>` + items.map(([k, label, ic, n]) =>
-    `<a href="#/${k}" class="${r.page === k ? "on" : ""}" ${r.page === k ? 'aria-current="page"' : ""}>${icon(ic)}<span>${label}</span>${n === "chat" ? `<span class="count chat-count" data-chat-badge hidden></span>` : n ? `<span class="count">${n}</span>` : ""}</a>`).join("");
-  // Mobile app tab bar: first four destinations + "More" sheet for the rest
-  const PRIMARY = ["home", "tasks", "chat", "projects"];
-  const primary = PRIMARY.map((k) => items.find((x) => x[0] === k)).filter(Boolean), rest = items.filter((x) => !PRIMARY.includes(x[0]));
-  const inMore = rest.some(([k]) => k === r.page);
-  $("#tabbar").innerHTML = primary.map(([k, label, ic, n]) =>
-    `<a href="#/${k}" class="tb ${r.page === k ? "on" : ""}" ${r.page === k ? 'aria-current="page"' : ""}><span class="tb-ic">${icon(ic)}${n === "chat" ? `<span class="tb-badge" data-chat-badge hidden></span>` : n ? `<span class="tb-badge">${n > 9 ? "9+" : n}</span>` : ""}</span><span class="tb-lbl">${label}</span></a>`).join("") +
-    `<button class="tb ${inMore ? "on" : ""}" id="tb-more" aria-haspopup="dialog"><span class="tb-ic">${icon("grid")}</span><span class="tb-lbl">المزيد</span></button>`;
+  const r = currentRoute(), model = navModel(), side = document.body.classList.contains("nav-side");
+  const badge = (n) => n === "chat" ? `<span class="count chat-count" data-chat-badge hidden></span>` : n ? `<span class="count">${n}</span>` : "";
+  const link = (x, cls = "") => `<a href="#/${x.k}" class="${cls} ${r.page === x.k ? "on" : ""}" ${r.page === x.k ? 'aria-current="page"' : ""}>${icon(x.ic)}<span>${tx(x.l)}</span>${badge(x.n)}</a>`;
+  $("#nav").innerHTML = model.map((x) => {
+    if (!x.items) return link(x, "tn");
+    if (!x.items.length) return "";
+    const on = x.items.some((i) => i.k === r.page), chat = x.items.some((i) => i.n === "chat");
+    if (side) return `<div class="sn-group"><h6>${tx(x.l)}</h6>${x.items.map((i) => link(i, "tn")).join("")}</div>`;
+    return `<div class="tg ${on ? "on" : ""}"><button type="button" class="tn tg-btn ${on ? "on" : ""}" aria-haspopup="menu" aria-expanded="false" data-tg="${x.g}">${icon(x.ic)}<span>${tx(x.l)}</span>${chat ? `<span class="count chat-count" data-chat-badge hidden></span>` : ""}<span class="tg-cv">${icon("chev", "sm")}</span></button>
+      <div class="tmenu" role="menu" hidden>${x.items.map((i) => `<a role="menuitem" href="#/${i.k}" class="${r.page === i.k ? "on" : ""}"><span class="tm-ic">${icon(i.ic)}</span><span class="tm-t"><b>${tx(i.l)}</b>${i.d ? `<small>${tx(i.d)}</small>` : ""}</span>${badge(i.n)}</a>`).join("")}</div></div>`;
+  }).join("");
+  $$(".tg-btn", $("#nav")).forEach((b) => b.onclick = (e) => {
+    e.stopPropagation();
+    const menu = b.nextElementSibling, open = menu.hidden;
+    closeNavMenus(); menu.hidden = !open; b.setAttribute("aria-expanded", String(open));
+    if (open) $("a", menu)?.focus({ preventScroll: true });
+  });
+  $$(".tmenu a", $("#nav")).forEach((a) => a.onclick = () => closeNavMenus());
+  // mobile tab bar: four destinations + "More" sheet for the rest
+  const flat = model.flatMap((x) => x.items || [x]);
+  const PRIMARY = ["home", "tasks", V38() ? "standup" : "projects", "chat"];
+  const primary = PRIMARY.map((k) => flat.find((x) => x.k === k)).filter(Boolean), rest = flat.filter((x) => !PRIMARY.includes(x.k));
+  const inMore = rest.some((x) => x.k === r.page) || r.page === "settings";
+  $("#tabbar").innerHTML = primary.map((x) =>
+    `<a href="#/${x.k}" class="tb ${r.page === x.k ? "on" : ""}" ${r.page === x.k ? 'aria-current="page"' : ""}><span class="tb-ic">${icon(x.ic)}${x.n === "chat" ? `<span class="tb-badge" data-chat-badge hidden></span>` : x.n ? `<span class="tb-badge">${x.n > 9 ? "9+" : x.n}</span>` : ""}</span><span class="tb-lbl">${tx(x.l)}</span></a>`).join("") +
+    `<button class="tb ${inMore ? "on" : ""}" id="tb-more" aria-haspopup="dialog"><span class="tb-ic">${icon("grid")}</span><span class="tb-lbl">${tx("المزيد")}</span></button>`;
   $("#tb-more").onclick = () => openMoreSheet(rest);
   renderChatBadges();
   const me = state.me;
-  // header: notifications on their own, then the account button with a dropdown menu
   $("#side-me").innerHTML = `
+    <button type="button" class="btn hdr-new" id="hdr-new">${icon("plus", "sm")}<span>${tx("مهمة")}</span></button>
     <span id="bell-slot" class="bell-solo"></span>
     <div class="acct">
       <button class="acct-btn" id="acct-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="acct-menu" title="${esc(me.full_name)}">
@@ -1025,6 +1067,8 @@ function renderNav() {
       </button>
       <div class="acct-menu" id="acct-menu" role="menu" hidden>
         <div class="acct-head">${avatar(me)}<div><b>${esc(me.full_name)}</b><small>${esc(me.job_title || "")}</small></div></div>
+        <button role="menuitem" data-acct="settings">${icon("settings")}<span>${tx("الإعدادات")}</span></button>
+        <button role="menuitem" data-acct="nav">${icon("rows")}<span>${tx("القايمة")}</span><em>${side ? tx("على الجنب") : tx("فوق")}</em><span class="acct-switch">${icon("rotate", "sm")}</span></button>
         <button role="menuitem" data-acct="photo">${icon("camera")}<span>${tx("تغيير الصورة الشخصية")}</span></button>
         <button role="menuitem" data-acct="lang">${icon("globe")}<span>${tx("اللغة")}</span><em>${LANG === "en" ? "English" : "العربية"}</em><span class="acct-switch">${LANG === "en" ? "ع" : "EN"}</span></button>
         <button role="menuitem" data-acct="pass">${icon("lock")}<span>${tx("تغيير كلمة السر")}</span></button>
@@ -1032,15 +1076,15 @@ function renderNav() {
         <button role="menuitem" data-acct="logout" class="danger">${icon("logout")}<span>${tx("تسجيل الخروج")}</span></button>
       </div>
     </div>`;
+  $("#hdr-new").onclick = () => openNewTask();
   renderBell();
-  fitNav(); requestAnimationFrame(fitNav); watchNav();
-  document.fonts?.ready.then(fitNav);
   const acctBtn = $("#acct-btn"), acctMenu = $("#acct-menu");
   const closeAcct = () => { acctMenu.hidden = true; acctBtn.setAttribute("aria-expanded", "false"); };
   acctBtn.onclick = (e) => {
     e.stopPropagation();
     const open = acctMenu.hidden;
     $("#notif-panel") && toggleNotifPanel();
+    closeNavMenus();
     acctMenu.hidden = !open; acctBtn.setAttribute("aria-expanded", String(open));
     if (open) $("[role=menuitem]", acctMenu)?.focus();
   };
@@ -1052,6 +1096,8 @@ function renderNav() {
   $$("[data-acct]", acctMenu).forEach((b) => b.onclick = async () => {
     closeAcct();
     switch (b.dataset.acct) {
+      case "settings": location.hash = "#/settings"; return;
+      case "nav": return setNavPref(side ? "top" : "side");
       case "photo": return changeMyPhoto();
       case "lang": setLang(LANG === "en" ? "ar" : "en"); savePrefs(); state.animate = false; return renderShell();
       case "pass": return openPasswordModal(me);
@@ -1059,6 +1105,14 @@ function renderNav() {
     }
   });
 }
+function setNavPref(v) {
+  localStorage.setItem("dtt.nav", v);
+  if (state.me) state.me.pref_nav = v;
+  if (V38()) sb.from("profiles").update({ pref_nav: v }).eq("id", state.me.id).then(() => {});
+  state.animate = false; renderShell();
+  toast(v === "side" ? tx("القايمة بقت على الجنب") : tx("القايمة بقت فوق"));
+}
+function closeNavMenus() { $$("#nav .tmenu").forEach((m) => { m.hidden = true; m.previousElementSibling?.setAttribute("aria-expanded", "false"); }); }
 function changeMyPhoto() {
   const me = state.me;
   pickPhoto(async (file) => {
@@ -1069,84 +1123,14 @@ function changeMyPhoto() {
 document.addEventListener("click", (e) => {
   const m = $("#acct-menu");
   if (m && !m.hidden && !e.target.closest(".acct")) { m.hidden = true; $("#acct-btn")?.setAttribute("aria-expanded", "false"); }
+  if (!e.target.closest?.(".tg")) closeNavMenus();
 });
-
-// Desktop nav: a pill that glides from the previous page's link to the current one
-let navIndAt = null;
-function placeNavInd() {
-  const nav = $("#nav"), ind = nav && $(".nav-ind", nav);
-  if (!ind) return;
-  const a = $("a.on:not(.nav-ovf)", nav);
-  if (!a || matchMedia("(max-width: 960px)").matches) { ind.style.opacity = "0"; return; }
-  const to = { x: a.offsetLeft, w: a.offsetWidth };
-  if (navIndAt && !reduceMotion) {
-    ind.style.transition = "none";
-    ind.style.transform = `translateX(${navIndAt.x}px)`; ind.style.width = navIndAt.w + "px";
-    void ind.offsetWidth;
-    ind.style.transition = "";
-  }
-  ind.style.opacity = "1";
-  ind.style.transform = `translateX(${to.x}px)`; ind.style.width = to.w + "px";
-  navIndAt = to;
-}
-addEventListener("scroll", () => $(".side")?.classList.toggle("scrolled", scrollY > 6), { passive: true });
-// link widths change once the web font arrives (or the bar goes tight/compact): re-measure the pill without animating
-let navRO = null, navRaf = 0;
-function snapNavInd() {
-  cancelAnimationFrame(navRaf);
-  navRaf = requestAnimationFrame(() => {
-    const ind = $("#nav .nav-ind"); if (!ind) return;
-    ind.style.transition = "none"; navIndAt = null; placeNavInd();
-    void ind.offsetWidth; ind.style.transition = "";
-  });
-}
-function watchNav() {
-  const nav = $("#nav"); if (!nav || !window.ResizeObserver) return;
-  navRO?.disconnect();
-  const seen = new WeakMap();
-  navRO = new ResizeObserver((entries) => {
-    let changed = false;
-    for (const e of entries) {
-      const w = Math.round(e.contentRect.width), was = seen.get(e.target);
-      if (was !== undefined && was !== w) changed = true;
-      seen.set(e.target, w);
-    }
-    if (changed) snapNavInd();
-  });
-  navRO.observe(nav); $$("a", nav).forEach((a) => navRO.observe(a));
-}
-document.fonts?.addEventListener?.("loadingdone", () => { fitNavInner(); snapNavInd(); });
-
-// Desktop top bar: links that don't fit move into the "More" dropdown
-function fitNav() { fitNavInner(); placeNavInd(); }
-function fitNavInner() {
-  const nav = $("#nav"), more = $("#nav-more"), menu = $("#nav-menu");
-  if (!nav || !more) return;
-  const links = $$("a", nav);
-  links.forEach((a) => a.classList.remove("nav-ovf"));
-  nav.classList.remove("compact", "tight");
-  more.hidden = true; menu.hidden = true;
-  if (matchMedia("(max-width: 960px)").matches) return;
-  const fits = () => nav.scrollWidth <= nav.clientWidth + 1;
-  if (fits()) return;
-  nav.classList.add("tight"); if (fits()) return;      // smaller padding
-  nav.classList.add("compact"); if (fits()) return;    // drop the icons
-  
-  more.hidden = false;
-  for (let i = links.length - 1; i > 0 && nav.scrollWidth > nav.clientWidth + 1; i--) links[i].classList.add("nav-ovf");
-  const hidden = links.filter((a) => a.classList.contains("nav-ovf"));
-  menu.innerHTML = hidden.map((a) => `<a role="menuitem" href="${a.getAttribute("href")}" class="${a.classList.contains("on") ? "on" : ""}">${a.innerHTML}</a>`).join("");
-  $("#nav-more-btn").classList.toggle("on", hidden.some((a) => a.classList.contains("on")));
-  $$("a", menu).forEach((a) => a.onclick = () => closeNavMenu());
-  renderChatBadges();
-}
-function closeNavMenu() { const m = $("#nav-menu"); if (m) m.hidden = true; $("#nav-more-btn")?.setAttribute("aria-expanded", "false"); }
-document.addEventListener("click", (e) => {
-  const btn = e.target.closest?.("#nav-more-btn");
-  if (btn) { const m = $("#nav-menu"); m.hidden = !m.hidden; btn.setAttribute("aria-expanded", String(!m.hidden)); return; }
-  if (!e.target.closest?.("#nav-menu")) closeNavMenu();
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $$("#nav .tmenu:not([hidden])").length) { const b = $("#nav .tmenu:not([hidden])").previousElementSibling; closeNavMenus(); b?.focus(); }
+  const menu = document.activeElement?.closest?.(".tmenu");
+  if (menu && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); const items = $$("a", menu), i = items.indexOf(document.activeElement); items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus(); }
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeNavMenu(); });
+addEventListener("scroll", () => $(".hdr")?.classList.toggle("scrolled", scrollY > 6), { passive: true });
 
 function openMoreSheet(rest) {
   const me = state.me, r = currentRoute();
@@ -1157,15 +1141,19 @@ function openMoreSheet(rest) {
       <div class="who"><b>${esc(me.full_name)}</b><small>${esc(me.job_title || "")}</small></div>
     </div>
     <div class="sheet-list">
-      ${rest.map(([k, label, ic]) => `<a href="#/${k}" class="sheet-item ${r.page === k ? "on" : ""}"><span class="si-ic">${icon(ic)}</span><span>${label}</span>${icon("chev", "sm")}</a>`).join("")}
+      ${rest.map((x) => `<a href="#/${x.k}" class="sheet-item ${r.page === x.k ? "on" : ""}"><span class="si-ic">${icon(x.ic)}</span><span>${tx(x.l)}</span>${x.n === "chat" ? `<span class="tb-badge" data-chat-badge hidden></span>` : ""}${icon("chev", "sm")}</a>`).join("")}
+      <a href="#/settings" class="sheet-item ${r.page === "settings" ? "on" : ""}"><span class="si-ic">${icon("settings")}</span><span>${tx("الإعدادات")}</span>${icon("chev", "sm")}</a>
     </div>
     <div class="sheet-list">
-      <button class="sheet-item" data-act="photo"><span class="si-ic">${icon("camera")}</span><span>تغيير صورتي</span>${icon("chev", "sm")}</button>
-      <button class="sheet-item" data-act="pass"><span class="si-ic">${icon("lock")}</span><span>تغيير كلمة السر</span>${icon("chev", "sm")}</button>
-      <button class="sheet-item danger" data-act="out"><span class="si-ic">${icon("logout")}</span><span>تسجيل الخروج</span></button>
-    </div>`, { label: "المزيد" });
+      <button class="sheet-item" data-act="search"><span class="si-ic">${icon("search")}</span><span>${tx("بحث")}</span>${icon("chev", "sm")}</button>
+      <button class="sheet-item" data-act="photo"><span class="si-ic">${icon("camera")}</span><span>${tx("تغيير صورتي")}</span>${icon("chev", "sm")}</button>
+      <button class="sheet-item" data-act="pass"><span class="si-ic">${icon("lock")}</span><span>${tx("تغيير كلمة السر")}</span>${icon("chev", "sm")}</button>
+      <button class="sheet-item danger" data-act="out"><span class="si-ic">${icon("logout")}</span><span>${tx("تسجيل الخروج")}</span></button>
+    </div>`, { label: tx("المزيد") });
   ov.classList.add("sheet");
+  renderChatBadges();
   $$(".sheet-list a", ov).forEach((a) => a.addEventListener("click", () => closeModal()));
+  $('[data-act="search"]', ov).onclick = () => { closeModal(); setTimeout(openSearch, 200); };
   $('[data-act="photo"]', ov).onclick = () => { closeModal(); changeMyPhoto(); };
   $('[data-act="pass"]', ov).onclick = () => { closeModal(); setTimeout(() => openPasswordModal(me), 220); };
   $('[data-act="out"]', ov).onclick = () => { closeModal(); logout(); };
@@ -1202,6 +1190,10 @@ function route() {
   else if (page === "team" && isManager()) renderTeam();
   else if (page === "org") renderOrg();
   else if (page === "users" && isManager()) renderUsers();
+  else if (page === "timeline") renderTimeline();
+  else if (page === "standup") renderStandup();
+  else if (page === "insights") renderInsights();
+  else if (page === "review") renderReview();
   else if (page !== "tasks") { location.replace("#/home"); return; }
   else {
     if (location.hash !== state.lastHash) {
@@ -1344,6 +1336,7 @@ function renderTasks() {
         ${filterProj ? `<div class="proj-lead-line">${profile(filterProj.lead_id) ? `${avatar(profile(filterProj.lead_id), "sm")}<span>${tx("المسؤول: {name}", { name: esc(profile(filterProj.lead_id).full_name) })}</span>` : "<span>بدون مسؤول</span>"}</div>` : ""}</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         ${filterProj && canEditProject(filterProj) ? `<button class="btn ghost" id="edit-cur-proj">${icon("edit")}تعديل المشروع</button>` : ""}
+        ${V38() ? `<button class="btn ghost" id="rec-btn" title="${tx("المهام المتكررة")}">${icon("rotate")}<span>${tx("المتكررة")}</span>${(state.recurs || []).filter((r) => r.active).length ? `<em class="rec-n">${(state.recurs || []).filter((r) => r.active).length}</em>` : ""}</button>` : ""}
         <div class="tf">
           <button class="btn tf-btn ${v.status !== "all" || v.user || arch || hoMode ? "active" : ""} ${arch || hoMode ? "tf-arch-on" : ""}" id="tf-btn" aria-haspopup="dialog" aria-expanded="false">${icon("filter")}<span>${tx("فلتر")}</span><em>${filterUser ? esc(filterUser.full_name.split(" ")[0]) : ({ archived: tx("المهام المؤرشفة"), cancelled: tx("المهام الملغية"), requests: tx("طلبات بين التيمات"), rejected: tx("المهام المرفوضة") })[v.tab] || tabs.find(([k]) => k === v.tab)?.[1] || ""}${STAT_LABELS[v.status] ? " · " + STAT_LABELS[v.status] : ""}</em></button>
           <div class="tf-pop" id="tf-pop" role="dialog" aria-label="${tx("فلتر")}" hidden>
@@ -1418,6 +1411,7 @@ function renderTasks() {
     location.hash = "#/tasks" + (qs.toString() ? "?" + qs : "");
   };
   const ecp = $("#edit-cur-proj"); if (ecp) ecp.onclick = () => openProjectModal(filterProj);
+  const rcb = $("#rec-btn"); if (rcb) rcb.onclick = () => openRecurrences();
   $$("[data-view]").forEach((b) => b.onclick = () => {
     if (b.dataset.view === getView()) return;
     setView(b.dataset.view);
@@ -1527,7 +1521,7 @@ function peoplePicker(selected, only = null) {
           ${people.map((p) => `
             <label class="pick-p" data-name="${esc(p.full_name.toLowerCase())}">
               <input type="checkbox" name="assignee" value="${p.id}" ${sel.has(p.id) ? "checked" : ""}>
-              ${avatar(p)}<span class="tp-name"><b>${esc(p.full_name)}${p.id === me ? " " + tx("(أنا)") : ""}</b><small>${esc(p.job_title || "")}</small></span>
+              ${avatar(p)}<span class="tp-name"><b>${esc(p.full_name)}${p.id === me ? " " + tx("(أنا)") : ""}</b><small>${esc(p.job_title || "")}</small>${wlChip(p.id)}</span>
               <span class="pick-mark">${icon("check", "sm")}</span>
             </label>`).join("")}
           <p class="pdd-empty" hidden>${tx("مفيش موظف بالاسم ده")}</p>
@@ -1614,6 +1608,7 @@ function openNewTask(status = "todo", colId = null, opts = {}) {
         <label class="field"><span>${tx("تاريخ النهاية")}</span><input class="input" type="date" name="deadline" min="${cairoToday()}"></label>
       </div>
       ${state.plansReady ? `<label class="field"><span>${tx("الهدف المرحلي")} <em class="hint-inline">${tx("اختياري")}</em></span><select class="input" name="milestone_id">${msOptions(opts.milestone || "")}</select></label>` : ""}
+      ${repeatFieldsHtml()}
       <div class="field nt-assign"><span class="nt-as-head">${tx("إسناد إلى")}<label class="bl-toggle"><input type="checkbox" name="to_backlog" ${status === "backlog" ? "checked" : ""}><i></i>${tx("حطها في الباك لوج من غير إسناد")}</label></span>
         <div class="nt-as-pick" ${status === "backlog" ? "hidden" : ""}>${peoplePicker([state.me.id])}</div>
         <p class="bl-note nt-bl-note" ${status === "backlog" ? "" : "hidden"}>${icon("inbox", "sm")}<span>${tx("المهمة هتستنى في الباك لوج. لما تتنقل لـ «جديدة» تقدر تسندها لأي موظف.")}</span></p></div>
@@ -1631,6 +1626,9 @@ function openNewTask(status = "todo", colId = null, opts = {}) {
       </div>
     </form>`, { label: "مهمة جديدة", wide: true });
   wirePeopleSearch(ov);
+  wireRepeatFields(ov);
+  if (opts.repeat && $("select[name=repeat]", ov)) { $("select[name=repeat]", ov).value = opts.repeat; $("select[name=repeat]", ov).onchange(); }
+  loadWorkload().then(() => $$(".pick-p", ov).forEach((l) => { const id = $("input", l)?.value, old = $(".wl", l); if (!id || !state.workload?.get(id)) return; const n = document.createElement("span"); n.innerHTML = wlChip(id); old ? old.replaceWith(n.firstChild) : $(".tp-name", l)?.append(n.firstChild); }));
   const blt = $("[name=to_backlog]", ov);
   if (blt) blt.onchange = () => { $(".nt-as-pick", ov).hidden = blt.checked; $(".nt-bl-note", ov).hidden = !blt.checked; };
   $("[data-close]", ov).onclick = closeModal;
@@ -1682,6 +1680,7 @@ function openNewTask(status = "todo", colId = null, opts = {}) {
     const assignees = toBacklog ? [] : f.getAll("assignee");
     if (!title) return err("اكتب عنوان المهمة");
     if (!toBacklog && !assignees.length) return err("اختار شخص واحد على الأقل");
+    if (f.get("repeat") && toBacklog) return err(tx("المهمة المتكررة لازم تتسند لحد، مش الباك لوج"));
     if (f.get("start_date") && f.get("deadline") && f.get("deadline") < f.get("start_date")) return err(tx("تاريخ النهاية لازم يكون بعد تاريخ البداية أو في نفس اليوم"));
     try { [...fileInput.files].forEach(checkFileSize); } catch (ex) { return err(ex.message); }
     const btn = e.submitter; btn.disabled = true; btn.textContent = "جاري الحفظ…";
@@ -1696,11 +1695,13 @@ function openNewTask(status = "todo", colId = null, opts = {}) {
         project_id: f.get("project_id") || null,
         ...(state.plansReady ? { milestone_id: f.get("milestone_id") || null } : {}),
         status: toBacklog ? "backlog" : STATUS[status] && status !== "backlog" ? status : "todo",
+        ...(V38() ? { needs_approval: f.has("needs_approval") } : {}),
         ...(!toBacklog && col && (f.get("project_id") || null) === col.project_id ? { status_id: col.id } : {}),
         created_by: state.me.id,
       }).select().single();
       if (error) throw error;
       if (assignees.length) { const { error: e2 } = await sb.from("task_assignees").insert(assignees.map((u) => ({ task_id: task.id, user_id: u }))); if (e2) throw e2; }
+      if (V38() && f.get("repeat")) { try { await saveRecurrence(f, assignees); } catch (e5) { toast(friendly(e5), true); } }
       const steps = pendingSteps.map((x) => x.trim()).filter(Boolean);
       if (steps.length) {
         const { error: e4 } = await sb.from("task_subtasks").insert(steps.map((title, i) => ({ task_id: task.id, title, position: i })));
@@ -1716,7 +1717,7 @@ function openNewTask(status = "todo", colId = null, opts = {}) {
       }
       await loadTasks();
       closeModal(); state.animate = true; route();
-      toast(task.task_no ? tx("اتعملت المهمة #{n}", { n: task.task_no }) : "اتعملت المهمة");
+      toast(f.get("repeat") ? tx("اتعملت المهمة وهتتكرر {r}", { r: repeatText({ freq: f.get("repeat"), weekday: Number(f.get("rep_day")), monthday: Number(f.get("rep_day")) }) }) : task.task_no ? tx("اتعملت المهمة #{n}", { n: task.task_no }) : "اتعملت المهمة");
     } catch (ex) {
       err(friendly(ex));
       $("#nt-progress").innerHTML = "";
@@ -1870,6 +1871,7 @@ function openTask(id) {
         <span>${h.assignee_reason ? esc(h.assignee_reason) : h.assignee_id === state.me.id ? tx("لو قبلتها هتنزل في مهامك. لو رفضتها هتروح لمدير تيمك.") : ""}</span></div>
         <div class="req-acts">${h.status === "pending" && h.assignee_id === state.me.id ? `<button type="button" class="btn sm ghost" data-ho-refuse="${h.id}">${icon("close", "sm")}${tx("رفض")}</button><button type="button" class="btn sm primary" data-ho-accept="${h.id}">${icon("check", "sm")}${tx("قبول")}</button>`
           : handoffsForMe().includes(h) ? `<button type="button" class="btn sm primary" data-ho-decide="${h.id}">${icon("flag", "sm")}${tx("قرارك")}</button>` : ""}</div></div>`).join(""); })()}
+    ${approvalBanner(t)}
     <form id="td">
       <input class="title-input" name="title" value="${esc(t.title)}" ${edit ? "" : "disabled"} aria-label="عنوان المهمة" maxlength="200">
       <div class="meta">${tx("أنشأها {name} · {date}", { name: esc(creator?.full_name || "—"), date: fmtDateTime(t.created_at) })}${t.completed_at ? " · " + tx("اكتملت {date}", { date: fmtDateTime(t.completed_at) }) : ""}</div>
@@ -1893,6 +1895,7 @@ function openTask(id) {
           <div class="range-row"><input type="range" name="progress" min="0" max="100" step="5" value="${t.progress}" ${work ? "" : "disabled"} aria-label="نسبة الإنجاز"><output id="pv">${t.progress}%</output></div>
           <small class="hint" id="pv-hint" hidden>بتتحسب تلقائيًا من الخطوات</small></div>
       </div>
+      ${V38() && (t.needs_approval || canApprove(t)) ? `<label class="bl-toggle appr-toggle"><input type="checkbox" name="needs_approval" ${t.needs_approval ? "checked" : ""} ${edit && canApprove(t) ? "" : "disabled"}><i></i>${tx("محتاجة موافقة {name} قبل ما تتقفل", { name: esc(profile(t.created_by)?.full_name || "") })}</label>` : ""}
       <label class="field mention-host"><span>التفاصيل${edit && state.descMentions ? ` <em class="hint-inline">${tx("اكتب @ عشان تعمل منشن لحد")}</em>` : ""}</span><textarea class="input" name="description" ${edit ? "" : "disabled"}>${esc(t.description || "")}</textarea>
         ${(t.mentions || []).length ? `<div class="desc-mentions">${icon("at", "sm")}<span>${tx("اتعمل منشن لـ")}</span>${t.mentions.map(profile).filter(Boolean).map((p) => `<span class="dm-chip ${p.id === state.me.id ? "me" : ""}" data-person="${p.id}">${avatar(p, "sm")}${esc(p.full_name)}</span>`).join("")}</div>` : ""}
       </label>
@@ -2019,6 +2022,9 @@ function openTask(id) {
     if (c) c.onclick = () => cancelDelReq(req);
   }
 
+  const apy = $("#ap-yes", ov), apn = $("#ap-no", ov);
+  if (apy) apy.onclick = () => decideApproval(t, true);
+  if (apn) apn.onclick = () => decideApproval(t, false);
   wireDrawerExtras(t, ov, work);
   wireTaskLinks(t, ov, work);
   const ct = $("#copy-tno", ov);
@@ -2046,6 +2052,7 @@ function openTask(id) {
       if (patch.start_date && patch.deadline && patch.deadline < patch.start_date) return tdErr(tx("تاريخ النهاية لازم يكون بعد تاريخ البداية أو في نفس اليوم"));
       patch.priority = f.get("priority");
       patch.project_id = f.get("project_id") || null;
+      if (V38() && canApprove(t) && $("input[name=needs_approval]", ov) && !$("input[name=needs_approval]", ov).disabled) patch.needs_approval = f.has("needs_approval");
       if (!patch.title) return tdErr("العنوان مطلوب");
     }
     const btn = e.submitter; btn.disabled = true;
@@ -2061,7 +2068,8 @@ function openTask(id) {
         if (rm.length) { const { error: er } = await sb.from("task_assignees").delete().eq("task_id", t.id).in("user_id", rm); if (er) throw er; }
       }
       await loadTasks(); closeModal(); route();
-      toast(kindOf(sv) === "done" && t.status !== "done" ? (blockedWarn(t) || "برافو! المهمة اكتملت") : "اتحفظت التغييرات", kindOf(sv) === "done" && t.status !== "done" && !!blockedWarn(t));
+      const fresh = findTask(t.id);
+      toast(kindOf(sv) === "done" && t.status !== "done" ? (blockedWarn(t) || (fresh?.approval_state === "pending" ? tx("اتسلمت، ومستنية موافقة {name}", { name: profile(t.created_by)?.full_name || "" }) : "برافو! المهمة اكتملت")) : "اتحفظت التغييرات", kindOf(sv) === "done" && t.status !== "done" && !!blockedWarn(t));
     } catch (ex) {
       tdErr(friendly(ex)); btn.disabled = false;
     }
@@ -2539,6 +2547,13 @@ function notifText(n) {
         : k === "moved" ? tx("{actor} حوّل {title} لـ {who}", { actor, title, who }) : title; }
     case "absent": return tx("اتسجلت غايب عن استاند أب {day} ({pts} نقاط)", { day: `<b>${esc(n.data?.day ? fmtDayShort(n.data.day) : "")}</b>`, pts: PTS.absent });
     case "thanks": return tx("{actor} اداك {pts} نقطة شكر", { actor, pts: `<b>+${esc(n.data?.points ?? "")}</b>` }) + (n.data?.reason ? ` — ${esc(n.data.reason)}` : "");
+    case "approval": return n.data?.kind === "request" ? tx("{actor} خلّص {title} — وافق أو رجّعها", { actor, title })
+      : n.data?.kind === "approved" ? tx("{actor} وافق على تسليم {title}", { actor, title })
+      : tx("{actor} رجّع {title}", { actor, title }) + (n.data?.note ? ` — ${esc(n.data.note)}` : "");
+    case "escalation": return tx("{title} عند {who} متأخرة {n} يوم", { title, who: actor, n: `<b>${esc(n.data?.days ?? 2)}</b>` });
+    case "unblocked": return tx("{b} خلصت — تقدر تبدأ {title}", { b: `<b>«${esc(n.data?.blocker || "")}»</b>`, title });
+    case "digest": return tx("فريقك الأسبوع ده: {d} اتسلمت، {l} متأخرة، {b} حاجة معطلاهم", { d: `<b>${esc(n.data?.done ?? 0)}</b>`, l: `<b>${esc(n.data?.late ?? 0)}</b>`, b: `<b>${esc(n.data?.blockers ?? 0)}</b>` });
+    case "blocker": return tx("{actor} عنده حاجة معطلاه", { actor }) + (n.data?.excerpt ? ` — ${esc(n.data.excerpt)}` : "");
     default: return title;
   }
 }
@@ -2567,7 +2582,7 @@ function toggleNotifPanel(refresh = false) {
     <div class="np-list">${items.length ? items.map((n) => {
       const actor = profile(n.actor_id);
       return `<button class="np-item ${n.read_at ? "" : "unread"}" data-n="${n.id}">
-        <span class="np-ico t-${n.type}">${actor ? avatar(actor, "sm") : icon(n.type === "due_soon" ? "clock" : n.type === "absent" ? "calendar" : n.type === "thanks" ? "trophy" : n.type === "okr" ? "target" : n.type === "milestone" ? "flag" : n.type === "one_on_one" ? "meet" : n.type === "kudos" ? "trophy" : "bell", "sm")}</span>
+        <span class="np-ico t-${n.type}">${actor ? avatar(actor, "sm") : icon(n.type === "due_soon" ? "clock" : n.type === "absent" ? "calendar" : n.type === "thanks" ? "trophy" : n.type === "okr" ? "target" : n.type === "milestone" ? "flag" : n.type === "one_on_one" ? "meet" : n.type === "kudos" ? "trophy" : n.type === "digest" ? "chart" : n.type === "escalation" ? "flame" : "bell", "sm")}</span>
         <span class="np-body"><span class="np-text">${notifText(n)}</span>
           ${n.type === "comment" && n.data?.excerpt ? `<span class="np-ex">${esc(n.data.excerpt)}</span>` : ""}
           <small>${timeAgo(n.created_at)}</small></span>
@@ -2591,6 +2606,8 @@ function toggleNotifPanel(refresh = false) {
     }
     if (n && n.type === "one_on_one") { location.hash = "#/oneonone?m=" + (n.data?.meeting_id || ""); if (currentRoute().page === "oneonone") renderOneOnOne(); }
     else if (n && n.type === "kudos") { /* nothing to open */ }
+    else if (n && n.type === "digest") { location.hash = "#/team"; }
+    else if (n && n.type === "blocker") { state.suDay = n.data?.day || cairoToday(); location.hash = "#/standup"; if (currentRoute().page === "standup") route(); }
     else if (n && n.type === "okr") { state.okrTab = "mine"; state.okrQ = ""; location.hash = "#/okrs"; if (currentRoute().page === "okrs") route(); }
     else if (n && n.type === "milestone") { if (msById(n.data?.milestone_id)) openMilestone(n.data.milestone_id); else location.hash = "#/milestones"; }
     else if (n && (n.type === "absent" || n.type === "thanks")) { state.att.tab = "me"; location.hash = "#/attendance"; if (currentRoute().page === "attendance") route(); }
@@ -4809,6 +4826,19 @@ function homeAttentionHtml() {
       <span class="at-ico">${icon(ic, "sm")}</span><span class="at-body"><small>${label}</small><b>${esc(sub)}</b></span>${icon("chev", "sm")}</button>`));
   (state.notifs || []).filter((n) => !n.read_at && n.type === "kudos" && new Date(n.created_at) > fresh).forEach((n) => items.push(`<button class="at-item at-ok" data-goto="#/home" data-nid="${n.id}">
       <span class="at-ico">${icon("trophy", "sm")}</span><span class="at-body"><small>${tx("{name} شكرك", { name: esc(profile(n.actor_id)?.full_name || "") })}</small><b>${esc(n.data?.reason || "🙏")}</b></span>${icon("chev", "sm")}</button>`));
+  if (V38()) {
+    state.tasks.filter((t) => t.approval_state === "pending" && canApprove(t) && !t.assignees.includes(me)).forEach((t) =>
+      add(t, "apr", "eye", "brand", tx("{name} خلّصها — مستنية موافقتك", { name: esc(t.assignees.map(profile).filter(Boolean).map((p) => p.full_name.split(" ")[0]).join("، ")) })));
+    state.tasks.filter((t) => t.approval_state === "returned" && t.assignees.includes(me) && t.status !== "done").forEach((t) =>
+      add(t, "ret", "restore", "warn", tx("اترجعت لك بعد التسليم"), t.approval_note ? esc(t.approval_note) : ""));
+    (state.notifs || []).filter((n) => !n.read_at && ["unblocked", "escalation"].includes(n.type) && new Date(n.created_at) > fresh).forEach((n) => {
+      const t = n.task_id && findTask(n.task_id); if (!t || t.status === "done") return;
+      if (n.type === "unblocked") add(t, "unb", "link", "ok", tx("«{b}» خلصت — تقدر تبدأ", { b: esc(n.data?.blocker || "") }), "", n.id);
+      else add(t, "esc", "flame", "bad", tx("متأخرة {n} يوم عند {who}", { n: n.data?.days ?? 2, who: esc(profile(n.actor_id)?.full_name || "") }), "", n.id);
+    });
+    (state.notifs || []).filter((n) => !n.read_at && n.type === "blocker" && new Date(n.created_at) > fresh).forEach((n) => items.push(`<button class="at-item at-bad" data-goto="#/standup" data-nid="${n.id}">
+      <span class="at-ico">${icon("alert", "sm")}</span><span class="at-body"><small>${tx("{name} عنده حاجة معطلاه", { name: esc(profile(n.actor_id)?.full_name || "") })}</small><b>${esc(n.data?.excerpt || "")}</b></span>${icon("chev", "sm")}</button>`));
+  }
   state.tasks.filter((t) => t.status === "blocked" && t.assignees.includes(me)).forEach((t) => add(t, "blk", "pause", "bad", tx("متوقفة — شوف إيه اللي موقفها")));
   return `<section class="lb-card hm-card">
     <header class="hm-head"><h2>${icon("bell")}<span>${tx("محتاج منك")}</span>${items.length ? `<span class="wk-n">${items.length}</span>` : ""}</h2></header>
@@ -4826,35 +4856,35 @@ function renderHome() {
   const greet = new Date().getHours() < 12 ? "صباح الخير" : "مساء الخير";
   const dateLong = new Date().toLocaleDateString(LOCALE(), { weekday: "long", day: "numeric", month: "long" });
 
+  const stat = (href, ic, tone, n, label, id = "") => `<a class="hm-stat t-${tone}" href="${href}" ${id ? `id="${id}"` : ""}><span class="ico">${icon(ic)}</span><div><b ${n === "—" ? "" : `data-count="${n}"`}>${n}</b><span>${tx(label)}</span></div></a>`;
   $("#view").innerHTML = `
     ${pushPromptHtml()}
-    <div class="home-hero">
-      <div class="hero-text">
-        <p class="hero-date">${icon("calendar", "sm")}${esc(dateLong)}</p>
-        <h1>${tx("{g}، {name}", { g: tx(greet), name: esc(first) })}</h1>
+    <div class="hm-hello">
+      <div><h1>${tx("{g}، {name}", { g: tx(greet), name: esc(first) })}</h1>
         <p>${myLate ? tx("عندك {n} مهمة متأخرة، ابدأ بيها.", { n: myLate })
           : myOpen.length ? tx("عندك {n} مهمة مفتوحة ومفيش حاجة متأخرة. كمّل كده!", { n: myOpen.length })
-          : tx("مفيش مهام مفتوحة عندك دلوقتي.")}</p>
-      </div>
-      <button class="btn hero-new new-task-btn" id="home-new"><span class="nt-plus">${icon("plus")}</span>مهمة جديدة</button>
-      <div class="hero-stats">
-        <a class="hstat" href="#/tasks"><span class="ico">${icon("inbox")}</span><b data-count="${myOpen.length}">${myOpen.length}</b><span>مهامك المفتوحة</span></a>
-        <a class="hstat t-bad ${myLate ? "hot" : ""}" href="#/tasks"><span class="ico">${icon("flame")}</span><b data-count="${myLate}">${myLate}</b><span>متأخرة</span></a>
-        <a class="hstat t-warn" href="#/tasks"><span class="ico">${icon("clock")}</span><b data-count="${dueToday}">${dueToday}</b><span>مطلوبة النهارده</span></a>
-        <a class="hstat t-ok" id="my-score" href="#/performance"><span class="ico">${icon("chart")}</span><b>—</b><span>${tx("نقاط أدائك (30 يوم)")}</span></a>
-      </div>
+          : tx("مفيش مهام مفتوحة عندك دلوقتي.")}</p></div>
+      <span class="hm-date">${icon("calendar", "sm")}${esc(dateLong)}</span>
+      <button class="btn primary hm-new" id="home-new">${icon("plus", "sm")}${tx("مهمة جديدة")}</button>
+    </div>
+    <div class="hm-stats">
+      ${stat("#/tasks", "inbox", "brand", myOpen.length, "مهامك المفتوحة")}
+      ${stat("#/tasks", "clock", "warn", dueToday, "مطلوبة النهارده")}
+      ${stat("#/tasks", "flame", myLate ? "bad hot" : "bad", myLate, "متأخرة")}
+      ${stat("#/performance", "chart", "ok", "—", "نقاط أدائك (30 يوم)", "my-score")}
     </div>
     <div class="home-grid">
       <div class="home-main">
         ${homeAttentionHtml()}
         ${homeWeekHtml(myOpen)}
-        ${homeGoalsHtml()}
       </div>
       <aside class="side-col">
+        ${homeStandupHtml()}
+        ${homeGoalsHtml()}
         ${homePointsCard()}
       </aside>
     </div>`;
-
+  wireStandupForm($("#view"), () => { state.animate = false; renderHome(); });
   $("#home-new").onclick = () => openNewTask();
   $$("[data-open]").forEach((b) => b.onclick = () => {
     const n = b.dataset.nid && state.notifs.find((x) => x.id === b.dataset.nid);
@@ -4870,6 +4900,7 @@ function renderHome() {
     if (location.hash === b.dataset.goto) { state.animate = false; route(); } else location.hash = b.dataset.goto;
   });
   loadPoints(30).then((rows) => { const r = rows.find((x) => x.user_id === me.id); const b = $("#my-score b"); if (b) b.textContent = r ? r.points : "0"; }).catch(() => {});
+  if (V38()) loadStandups().then(() => { const card = $(".su-card"), had = !!$(".su-card .su-done"); if (card && had !== !!myStandup() && !$("#su-form textarea:focus") && currentRoute().page === "home") { state.animate = false; renderHome(); } });
   wirePushPrompt();
 }
 
@@ -7411,6 +7442,7 @@ function renderSettings() {
               <b>${l}</b>${THEME === k ? `<span class="tick">${icon("check", "sm")}</span>` : ""}</button>`).join("")}
         </div>
       </section>
+      ${navLayoutCardHtml()}
       <section class="set-card">
         <div class="set-head"><div class="ico">${icon("user")}</div><div><h3>حسابي</h3><p></p></div></div>
         <div class="me-row">
@@ -7424,9 +7456,12 @@ function renderSettings() {
         <div class="set-head"><div class="ico">${icon("bell")}</div><div><h3>إشعارات الجهاز</h3><p>توصلك الرسايل والمهام الجديدة حتى والسستم مقفول.</p></div></div>
         <div class="push-row" id="push-row"></div>
       </section>
+      ${calendarCardHtml()}
       <p class="meta">الإعدادات دي محفوظة مع حسابك، وبتطبق على أي جهاز تدخل منه.</p>
     </div>`;
   fillPushRow();
+  wireCalendarCard();
+  $$("[data-nav-pick]").forEach((b) => b.onclick = () => { if (b.getAttribute("aria-checked") !== "true") setNavPref(b.dataset.navPick); });
   $$("[data-lang]").forEach((b) => b.onclick = () => {
     if (b.dataset.lang === LANG) return;
     setLang(b.dataset.lang);
@@ -7686,7 +7721,7 @@ function renderUsers() {
   $("#view").innerHTML = `
     <div class="page-head">
       <div><h1>الموظفين</h1><p>${state.me.is_admin ? "إدارة كل حسابات الفريق" : "الموظفين تحت إدارتك"}</p></div>
-      <button class="btn primary" id="add-user">${icon("plus")}إضافة موظف</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${V38() && state.me.is_admin ? `<button class="btn ghost" id="ob-items">${icon("checklist")}${tx("خطة التعريف")}</button>` : ""}<button class="btn primary" id="add-user">${icon("plus")}إضافة موظف</button></div>
     </div>
     ${list.length ? `<div class="table-wrap"><table class="t">
       <thead><tr><th>الموظف</th><th>اسم المستخدم</th><th>النوع</th><th>المدير المباشر</th><th>الحالة</th><th></th></tr></thead>
@@ -7701,6 +7736,7 @@ function renderUsers() {
         </tr>`).join("")}</tbody></table></div>`
       : `<div class="empty"><div class="ill">${icon("users")}</div><b>مفيش موظفين لسه</b>اضغط "إضافة موظف" وابدأ تبني فريقك.</div>`}`;
   $("#add-user").onclick = () => openUserModal();
+  const obi = $("#ob-items"); if (obi) obi.onclick = () => openOnboardingItems();
   $$("[data-edit]").forEach((b) => b.onclick = () => openUserModal(profile(b.dataset.edit)));
 }
 
@@ -7737,6 +7773,7 @@ function openUserModal(user = null) {
         <label class="field"><span>اسم المستخدم</span><input class="input" name="username" dir="ltr" autocapitalize="none" autocomplete="off" placeholder="ahmed.ali" required></label>
         <label class="field"><span>كلمة السر</span><input class="input" name="password" dir="ltr" autocomplete="new-password" minlength="8" placeholder="8 حروف على الأقل" required></label>
       </div>` : `<p class="meta">اسم المستخدم: <b dir="ltr">${esc(user.username)}</b></p>`}
+      ${isNew && V38() ? `<label class="check"><input type="checkbox" name="onboard" checked> ${tx("ابدأ خطة التعريف (مهام أول أسبوع) للموظف ده")}</label>` : ""}
       ${state.me.is_admin && (!user || user.id !== state.me.id) ? `<label class="check"><input type="checkbox" name="is_admin" ${user?.is_admin ? "checked" : ""}> صلاحية أدمن (يدير كل الموظفين ويشوف كل المهام)</label>` : ""}
       <p class="err" id="uf-err"></p>
       <div class="modal-foot">
@@ -7791,7 +7828,10 @@ function openUserModal(user = null) {
         if (error) throw error;
       }
       if (photo) await uploadAvatar(id, photo);
+      let onb = 0;
+      if (isNew && f.has("onboard")) { const r2 = await sb.rpc("start_onboarding", { p_user: id }); if (r2.error) toast(friendly(r2.error), true); else { onb = r2.data || 0; await loadTasks(); } }
       await loadProfiles(); closeModal(); route();
+      if (onb) setTimeout(() => toast(tx("واتسندله {n} مهام التعريف", { n: onb })), 2600);
       toast(isNew ? "اتعمل الحساب، ابعت للموظف اسم المستخدم وكلمة السر" : "اتحفظت البيانات");
     } catch (ex) { err(friendly(ex)); btn.disabled = false; }
   };
@@ -7799,9 +7839,13 @@ function openUserModal(user = null) {
   if (!isNew && user.id !== state.me.id) {
     const up = $("#uf-pass", ov); if (up) up.onclick = () => openPasswordModal(user);
     $("#uf-active", ov).onclick = async () => {
+      const go = async () => {
+        try { await adminCall({ action: "set_active", user_id: user.id, active: !user.active }); await Promise.all([loadProfiles(), loadTasks()]); closeModal(); route(); toast("اتحدثت حالة الحساب"); }
+        catch (ex) { toast(friendly(ex), true); }
+      };
+      if (user.active && V38()) { closeModal(); return openTransfer(user, (ok) => { if (ok) go(); }); }
       if (!confirm(tx(user.active ? "إيقاف حساب {name}؟ مش هيقدر يدخل السستم." : "تفعيل حساب {name}؟", { name: user.full_name }))) return;
-      try { await adminCall({ action: "set_active", user_id: user.id, active: !user.active }); await loadProfiles(); closeModal(); route(); toast("اتحدثت حالة الحساب"); }
-      catch (ex) { err(friendly(ex)); }
+      go();
     };
     $("#uf-del", ov).onclick = async () => {
       if (!confirm(tx("حذف {name} نهائيًا؟ الموظفين اللي تحته هيتنقلوا لمديره.", { name: user.full_name }))) return;
@@ -7838,3 +7882,534 @@ function openPasswordModal(user) {
 }
 
 init();
+
+/* =====================================================================
+   v38 — workload, approval, recurring tasks, stand-ups, timeline, search,
+          analytics, quarterly review, calendar feed, hand-over, onboarding
+   ===================================================================== */
+const V38 = () => state.v38 === true;
+const isoAdd = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+const isoDiff = (a, b) => Math.round((new Date(b + "T12:00:00") - new Date(a + "T12:00:00")) / 86400000);
+const canApprove = (t) => state.me.is_admin || t.created_by === state.me.id || (t.created_by && isAncestor(state.me.id, t.created_by));
+
+async function loadV38() {
+  const { data, error } = await sb.rpc("workload");
+  state.v38 = !error;
+  state.workload = new Map((data || []).map((r) => [r.user_id, r]));
+  if (state.v38) await Promise.all([loadStandups().catch(() => {}), loadRecurrences().catch(() => {})]);
+}
+async function loadWorkload() {
+  if (!V38()) return;
+  const { data, error } = await sb.rpc("workload");
+  if (!error) state.workload = new Map((data || []).map((r) => [r.user_id, r]));
+}
+async function loadStandups() {
+  const { data, error } = await sb.from("standups").select("*").gte("day", isoAdd(cairoToday(), -21)).order("day", { ascending: false });
+  if (!error) state.standups = data || [];
+}
+async function loadRecurrences() {
+  const { data, error } = await sb.from("task_recurrences").select("*").order("created_at");
+  if (!error) state.recurs = data || [];
+}
+const wlChip = (uid) => {
+  const w = state.workload?.get(uid);
+  if (!w) return "";
+  const tone = w.overdue ? "bad" : w.open_count >= 8 ? "warn" : w.open_count <= 2 ? "ok" : "";
+  return `<span class="wl ${tone}" title="${tx("ضغط الشغل الحالي")}">${tx("{n} مفتوحة", { n: w.open_count })}${w.overdue ? ` · ${tx("{n} متأخرة", { n: w.overdue })}` : ""}</span>`;
+};
+
+/* ---------- recurring tasks ---------- */
+const REPEAT = { daily: "كل يوم عمل", weekly: "كل أسبوع", monthly: "كل شهر" };
+function recurNext(freq, wd, md, fromIso) {
+  let d = isoAdd(fromIso, 1);
+  const dow = (iso) => new Date(iso + "T12:00:00").getDay();
+  if (freq === "daily") { while ([5, 6].includes(dow(d))) d = isoAdd(d, 1); return d; }
+  if (freq === "weekly") { while (dow(d) !== Number(wd ?? 0)) d = isoAdd(d, 1); return d; }
+  const [y, m] = fromIso.split("-").map(Number);
+  let cand = `${y}-${String(m).padStart(2, "0")}-${String(md || 1).padStart(2, "0")}`;
+  if (cand <= fromIso) { const nm = m === 12 ? 1 : m + 1, ny = m === 12 ? y + 1 : y; cand = `${ny}-${String(nm).padStart(2, "0")}-${String(md || 1).padStart(2, "0")}`; }
+  return cand;
+}
+const repeatText = (r) => r.freq === "weekly" ? tx("كل {d}", { d: tx(WEEKDAYS[r.weekday ?? 0]) }) : r.freq === "monthly" ? tx("يوم {n} في كل شهر", { n: r.monthday }) : tx("كل يوم عمل");
+function repeatFieldsHtml() {
+  if (!V38()) return "";
+  return `<div class="row2 rep-row">
+    <label class="field"><span>${icon("rotate", "sm")} ${tx("تتكرر؟")}</span><select class="input" name="repeat">
+      <option value="">${tx("لأ، مرة واحدة")}</option>${Object.entries(REPEAT).map(([k, l]) => `<option value="${k}">${tx(l)}</option>`).join("")}</select></label>
+    <label class="field" data-rep-day hidden><span>${tx("في يوم")}</span><select class="input" name="rep_day"></select></label>
+  </div>
+  <label class="bl-toggle appr-toggle"><input type="checkbox" name="needs_approval"><i></i>${tx("محتاجة موافقتي قبل ما تتقفل")}<em class="hint-inline">${tx("النقط بتتحسب بعد ما توافق")}</em></label>`;
+}
+function wireRepeatFields(ov) {
+  const sel = $("select[name=repeat]", ov); if (!sel) return;
+  const box = $("[data-rep-day]", ov), day = $("select[name=rep_day]", ov);
+  sel.onchange = () => {
+    const f = sel.value, t = new Date(cairoToday() + "T12:00:00");
+    box.hidden = !(f === "weekly" || f === "monthly");
+    if (f === "weekly") day.innerHTML = WEEKDAYS.map((w, i) => `<option value="${i}" ${i === t.getDay() ? "selected" : ""}>${tx(w)}</option>`).join("");
+    if (f === "monthly") day.innerHTML = Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}" ${i + 1 === Math.min(28, t.getDate()) ? "selected" : ""}>${i + 1}</option>`).join("");
+  };
+}
+// the task made now is the first one; the rule starts with the next matching day
+async function saveRecurrence(f, assignees) {
+  const freq = f.get("repeat"); if (!freq) return;
+  const wd = freq === "weekly" ? Number(f.get("rep_day")) : null, md = freq === "monthly" ? Number(f.get("rep_day")) : null;
+  const start = f.get("start_date") || cairoToday(), dl = f.get("deadline");
+  const { error } = await sb.from("task_recurrences").insert({
+    title: String(f.get("title")).trim(), description: String(f.get("description") || "").trim() || null,
+    priority: f.get("priority"), project_id: f.get("project_id") || null, assignees, needs_approval: f.has("needs_approval"),
+    freq, weekday: wd, monthday: md, due_days: dl ? Math.max(0, Math.min(60, isoDiff(start, dl))) : 0,
+    next_run: recurNext(freq, wd, md, cairoToday()),
+  });
+  if (error) throw error;
+  await loadRecurrences();
+}
+function openRecurrences() {
+  const mine = (state.recurs || []).filter((r) => r.created_by === state.me.id || state.me.is_admin || isAncestor(state.me.id, r.created_by) || r.assignees.includes(state.me.id));
+  const canEdit = (r) => r.created_by === state.me.id || state.me.is_admin;
+  const ov = openModal(`
+    <h2>${icon("rotate")} ${tx("المهام المتكررة")}</h2>
+    <p class="meta">${tx("السيستم بيعمل المهمة لوحده الساعة 5:30 الصبح في يومها، وبيسندها لنفس الناس. تقدر توقفها أو تمسحها من هنا.")}</p>
+    ${mine.length ? `<div class="rec-list">${mine.map((r) => `
+      <div class="rec-row ${r.active ? "" : "off"}">
+        <span class="rec-ic">${icon("rotate", "sm")}</span>
+        <div class="rec-main"><b>${esc(r.title)}</b>
+          <small>${repeatText(r)} · ${r.active ? tx("الجاية {d}", { d: fmtDayShort(r.next_run) }) : tx("موقوفة")}${project(r.project_id) ? " · " + esc(project(r.project_id).name) : ""}${r.needs_approval ? " · " + tx("بموافقة") : ""}</small>
+          <span class="rec-people">${r.assignees.map(profile).filter(Boolean).map((p) => avatar(p, "sm")).join("")}</span></div>
+        ${canEdit(r) ? `<div class="rec-acts"><button class="btn sm ghost" data-rtog="${r.id}">${r.active ? icon("pause", "sm") + tx("وقّف") : icon("play", "sm") + tx("شغّل")}</button>
+          <button class="btn sm danger ghost" data-rdel="${r.id}" aria-label="${tx("مسح")}">${icon("trash", "sm")}</button></div>` : ""}
+      </div>`).join("")}</div>`
+      : `<div class="empty sm"><div class="ill">${icon("rotate")}</div><b>${tx("مفيش مهام متكررة لسه")}</b>${tx("وانت بتعمل مهمة جديدة اختار «تتكرر؟» وحدد كل قد إيه.")}</div>`}
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close>${tx("قفل")}</button><button type="button" class="btn primary" id="rec-new">${icon("plus", "sm")}${tx("مهمة متكررة جديدة")}</button></div>`, { label: tx("المهام المتكررة") });
+  $("[data-close]", ov).onclick = closeModal;
+  $("#rec-new", ov).onclick = () => { closeModal(); setTimeout(() => openNewTask("todo", null, { repeat: "weekly" }), 200); };
+  $$("[data-rtog]", ov).forEach((b) => b.onclick = async () => {
+    const r = state.recurs.find((x) => x.id === b.dataset.rtog);
+    const { error } = await sb.from("task_recurrences").update({ active: !r.active }).eq("id", r.id);
+    if (error) return toast(friendly(error), true);
+    await loadRecurrences(); openRecurrences(); toast(r.active ? tx("اتوقفت") : tx("اشتغلت تاني"));
+  });
+  $$("[data-rdel]", ov).forEach((b) => b.onclick = async () => {
+    const r = state.recurs.find((x) => x.id === b.dataset.rdel);
+    if (!(await confirmDialog({ title: tx("تمسح «{t}»؟", { t: r.title }), body: tx("المهام اللي اتعملت قبل كده هتفضل زي ما هي، بس مش هتتعمل مهام جديدة."), ok: tx("امسح") }))) return;
+    const { error } = await sb.from("task_recurrences").delete().eq("id", r.id);
+    if (error) return toast(friendly(error), true);
+    await loadRecurrences(); openRecurrences(); toast(tx("اتمسحت"));
+  });
+}
+
+/* ---------- approval ---------- */
+function approvalBanner(t) {
+  if (!V38() || t.archived_at) return "";
+  if (t.approval_state === "pending") {
+    const who = profile(t.created_by);
+    return `<div class="req-note appr-note">${icon("eye")}
+      <div><b>${canApprove(t) ? tx("خلصت ومستنية موافقتك على التسليم") : tx("مستنية موافقة {name} على التسليم", { name: esc(who?.full_name || "") })}</b>
+      <span>${canApprove(t) ? tx("وافق عشان تتحسب، أو رجّعها بملاحظة.") : tx("النقط هتتحسب بعد الموافقة.")}</span></div>
+      ${canApprove(t) ? `<div class="req-acts"><button type="button" class="btn sm ghost" id="ap-no">${icon("restore", "sm")}${tx("رجّعها")}</button><button type="button" class="btn sm primary" id="ap-yes">${icon("check", "sm")}${tx("موافقة")}</button></div>` : ""}</div>`;
+  }
+  if (t.approval_state === "returned" && t.status !== "done") return `<div class="req-note ret-note">${icon("restore")}
+      <div><b>${tx("اترجعت بعد التسليم")}</b><span><bdi>${esc(t.approval_note || "")}</bdi></span></div></div>`;
+  return "";
+}
+async function decideApproval(t, ok) {
+  let note = null;
+  if (!ok) { note = await promptDialog({ title: tx("ترجّع «{t}»؟", { t: t.title }), label: tx("محتاجة إيه عشان تتقفل؟"), ok: tx("رجّعها"), ic: "restore", max: 1000 }); if (note == null) return; }
+  const { error } = await sb.rpc("decide_approval", { p_task: t.id, p_ok: ok, p_note: note });
+  if (error) return toast(friendly(error), true);
+  await loadTasks(); closeModal(); route();
+  toast(ok ? tx("اتوافق على التسليم") : tx("اترجعت للمسؤولين"));
+}
+const approvalChip = (t) => V38() && t.approval_state === "pending" ? `<span class="pill appr-pill">${icon("eye", "sm")}${tx("مستنية موافقة")}</span>` : "";
+
+/* ---------- hand-over before stopping an account, onboarding plan ---------- */
+const WORK_LABELS = { tasks: "مهمة مفتوحة", okrs: "هدف", milestones: "هدف مرحلي", reports: "موظف تحته", projects: "مشروع مسؤول عنه", teams: "تيم بيديره", series: "اجتماع فردي متكرر", recurring: "مهمة متكررة" };
+async function openTransfer(user, after) {
+  const { data: sum, error } = await sb.rpc("work_summary", { p_user: user.id });
+  if (error) { toast(friendly(error), true); return after?.(false); }
+  const items = Object.entries(sum || {}).filter(([, n]) => n > 0);
+  if (!items.length) return after?.(true);
+  const people = state.profiles.filter((p) => p.active && p.id !== user.id);
+  const def = profile(user.manager_id)?.active ? user.manager_id : state.me.id;
+  const ov = openModal(`
+    <h2>${icon("users")} ${tx("قبل ما توقف حساب {name}", { name: esc(user.full_name) })}</h2>
+    <p class="meta">${tx("عنده شغل مفتوح لو اتوقف من غير ما يتنقل هيفضل متعلق:")}</p>
+    <div class="xfer-grid">${items.map(([k, n]) => `<div class="xfer-it"><b>${n}</b><span>${tx(WORK_LABELS[k] || k)}</span></div>`).join("")}</div>
+    <label class="field"><span>${tx("انقل كل ده لـ")}</span><select class="input" name="to">${people.map((p) => `<option value="${p.id}" ${p.id === def ? "selected" : ""}>${esc(p.full_name)}${p.job_title ? " — " + esc(p.job_title) : ""}</option>`).join("")}</select></label>
+    <p class="meta">${tx("المهام المفتوحة والأهداف هتتسند للشخص ده، واللي تحته هيبقوا تحته، والاجتماعات الفردية المتكررة هتتوقف.")}</p>
+    <p class="err" id="xf-err"></p>
+    <div class="modal-foot"><button type="button" class="btn ghost" id="xf-skip">${tx("أوقفه من غير نقل")}</button><span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>${tx("رجوع")}</button><button type="button" class="btn primary" id="xf-go">${icon("check", "sm")}${tx("انقل وأوقف الحساب")}</button></div>`, { label: tx("نقل الشغل") });
+  $("[data-close]", ov).onclick = () => { closeModal(); after?.(false); };
+  $("#xf-skip", ov).onclick = () => { closeModal(); after?.(true); };
+  $("#xf-go", ov).onclick = async (e) => {
+    e.target.disabled = true;
+    const { data, error: e2 } = await sb.rpc("transfer_work", { p_from: user.id, p_to: $("select[name=to]", ov).value });
+    if (e2) { $("#xf-err", ov).textContent = friendly(e2); e.target.disabled = false; return; }
+    const moved = Object.entries(data || {}).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${tx(WORK_LABELS[k] || k)}`).join("، ");
+    closeModal(); toast(moved ? tx("اتنقل: {x}", { x: moved }) : tx("مفيش حاجة اتنقلت"));
+    after?.(true);
+  };
+}
+async function openOnboardingItems() {
+  const { data, error } = await sb.from("onboarding_items").select("*").order("position").order("created_at");
+  if (error) return toast(friendly(error), true);
+  const items = data || [];
+  const ov = openModal(`
+    <h2>${icon("checklist")} ${tx("خطة التعريف للموظف الجديد")}</h2>
+    <p class="meta">${tx("المهام دي بتتسند للموظف الجديد أول ما تعمل حسابه (لو اخترت كده). «بعد كام يوم» هو ميعاد تسليم كل مهمة من أول يوم.")}</p>
+    <div class="ob-list">${items.map((it, i) => `<div class="ob-row" data-id="${it.id}"><span class="ob-no">${i + 1}</span>
+      <input class="input" data-f="title" value="${esc(it.title)}" maxlength="300" aria-label="${tx("المهمة")}">
+      <label class="ob-days"><input class="input" type="number" min="0" max="90" data-f="days" value="${it.days}" aria-label="${tx("بعد كام يوم")}"><small>${tx("يوم")}</small></label>
+      <button type="button" class="sub-del" data-obdel="${it.id}" aria-label="${tx("مسح")}">${icon("close", "sm")}</button></div>`).join("")}</div>
+    <div class="sub-add"><input class="input" id="ob-new" placeholder="${tx("مهمة جديدة في الخطة")}" maxlength="300"><button type="button" class="btn sm" id="ob-add">${icon("plus", "sm")}${tx("إضافة")}</button></div>
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close>${tx("قفل")}</button><button type="button" class="btn primary" id="ob-save">${icon("check", "sm")}${tx("حفظ")}</button></div>`, { label: tx("خطة التعريف") });
+  $("[data-close]", ov).onclick = closeModal;
+  $$("[data-obdel]", ov).forEach((b) => b.onclick = async () => { await sb.from("onboarding_items").delete().eq("id", b.dataset.obdel); openOnboardingItems(); });
+  $("#ob-add", ov).onclick = async () => {
+    const v = $("#ob-new", ov).value.trim(); if (!v) return;
+    const { error: e } = await sb.from("onboarding_items").insert({ title: v, days: 7, position: items.length + 1 });
+    if (e) return toast(friendly(e), true); openOnboardingItems();
+  };
+  $("#ob-save", ov).onclick = async () => {
+    for (const row of $$(".ob-row", ov)) {
+      const title = $('[data-f="title"]', row).value.trim(), days = Math.max(0, Math.min(90, Number($('[data-f="days"]', row).value) || 0));
+      if (title) await sb.from("onboarding_items").update({ title, days }).eq("id", row.dataset.id);
+    }
+    closeModal(); toast(tx("اتحفظت الخطة"));
+  };
+}
+
+/* ---------- written stand-ups ---------- */
+const myStandup = (day = cairoToday()) => (state.standups || []).find((s) => s.user_id === state.me.id && s.day === day);
+// people whose stand-ups I follow: my team (and sub-teams I lead), everyone under me; admins see all
+function standupCircle() {
+  const me = state.me, ids = new Set([me.id]);
+  const t = myTeam(); if (t) teamMembers(t.id).forEach((p) => ids.add(p.id));
+  ledTeams().forEach((tm) => teamMembers(tm.id).forEach((p) => ids.add(p.id)));
+  descendants(me.id).forEach((p) => p.active && ids.add(p.id));
+  if (me.is_admin) state.profiles.filter((p) => p.active).forEach((p) => ids.add(p.id));
+  return state.profiles.filter((p) => ids.has(p.id) && p.active);
+}
+function standupFormHtml(s, compact = false) {
+  return `<form class="su-form ${compact ? "compact" : ""}" id="su-form">
+    <label class="field"><span>${tx("عملت إيه امبارح؟")}</span><textarea class="input" name="yesterday" rows="2" maxlength="2000">${esc(s?.yesterday || "")}</textarea></label>
+    <label class="field"><span>${tx("هتعمل إيه النهارده؟")}</span><textarea class="input" name="today" rows="2" maxlength="2000">${esc(s?.today || "")}</textarea></label>
+    <label class="field"><span>${tx("فيه حاجة معطلاك؟")} <em class="hint-inline">${tx("لو كتبت هنا مديرك هيوصله إشعار")}</em></span><textarea class="input" name="blockers" rows="${compact ? 1 : 2}" maxlength="2000" placeholder="${tx("سيبها فاضية لو مفيش")}">${esc(s?.blockers || "")}</textarea></label>
+    <div class="su-foot">${!compact ? `<button type="button" class="btn sm ghost" id="su-suggest">${icon("checklist", "sm")}${tx("املاها من مهامي")}</button>` : ""}<span class="spacer"></span>
+      <button class="btn primary ${compact ? "sm" : ""}" type="submit">${icon("send", "sm")}${s ? tx("تحديث") : tx("ابعت")}</button></div>
+  </form>`;
+}
+function wireStandupForm(root, after) {
+  const form = $("#su-form", root); if (!form) return;
+  const sug = $("#su-suggest", root);
+  if (sug) sug.onclick = () => {
+    const me = state.me.id, y = isoAdd(cairoToday(), -1);
+    const doneY = state.tasks.filter((t) => t.assignees.includes(me) && t.completed_at && t.completed_at.slice(0, 10) >= y).map((t) => "• " + t.title);
+    const open = sortTasks(state.tasks.filter((t) => t.assignees.includes(me) && !["done", "backlog"].includes(t.status))).slice(0, 4).map((t) => "• " + t.title);
+    const yt = $("[name=yesterday]", form), tt = $("[name=today]", form);
+    if (!yt.value.trim() && doneY.length) yt.value = doneY.join("\n");
+    if (!tt.value.trim() && open.length) tt.value = open.join("\n");
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(form), row = { user_id: state.me.id, day: cairoToday() };
+    ["yesterday", "today", "blockers"].forEach((k) => { row[k] = String(f.get(k) || "").trim() || null; });
+    if (!row.yesterday && !row.today) return toast(tx("اكتب عملت إيه أو هتعمل إيه"), true);
+    const btn = e.submitter; if (btn) btn.disabled = true;
+    const { error } = await sb.from("standups").upsert(row, { onConflict: "user_id,day" });
+    if (btn) btn.disabled = false;
+    if (error) return toast(friendly(error), true);
+    await loadStandups(); toast(row.blockers ? tx("اتبعت، ومديرك عرف إن فيه حاجة معطلاك") : tx("اتبعت الاستاند أب"));
+    after?.();
+  };
+}
+function homeStandupHtml() {
+  if (!V38()) return "";
+  const s = myStandup();
+  return `<section class="lb-card hm-card su-card">
+    <header class="hm-head"><h2>${icon("mic")}<span>${tx("الاستاند أب بتاعي")}</span></h2>${s ? `<span class="spill ok">${icon("check", "sm")}${tx("اتبعت")}</span>` : `<span class="spill warn">${tx("لسه ما كتبتش")}</span>`}</header>
+    ${s ? `<div class="su-done">${s.today ? `<p><b>${tx("النهارده")}:</b> <bdi>${esc(s.today)}</bdi></p>` : ""}${s.blockers ? `<p class="su-blk"><b>${tx("معطلني")}:</b> <bdi>${esc(s.blockers)}</bdi></p>` : ""}<a class="see-all" href="#/standup">${tx("تعديل وشوف الفريق")}</a></div>`
+      : standupFormHtml(null, true)}
+  </section>`;
+}
+function renderStandup() {
+  if (!V38()) { $("#view").innerHTML = `<div class="empty"><div class="ill">${icon("mic")}</div><b>${tx("الاستاند أب المكتوب لسه مش متفعل")}</b></div>`; return; }
+  if (!state.suDay) state.suDay = cairoToday();
+  const day = state.suDay, isToday = day === cairoToday();
+  const circle = standupCircle();
+  const byUser = new Map((state.standups || []).filter((s) => s.day === day).map((s) => [s.user_id, s]));
+  const written = circle.filter((p) => byUser.has(p.id) && p.id !== state.me.id), missing = circle.filter((p) => !byUser.has(p.id) && p.id !== state.me.id);
+  const blockers = written.filter((p) => byUser.get(p.id).blockers);
+  const days = Array.from({ length: 7 }, (_, i) => isoAdd(cairoToday(), -i));
+  const card = (p) => { const s = byUser.get(p.id); return `<article class="su-entry ${s.blockers ? "blk" : ""}">
+      <header>${avatar(p)}<div><b>${esc(p.full_name)}</b><small>${esc(p.job_title || "")} · ${new Date(s.updated_at).toLocaleTimeString(LOCALE(), { hour: "numeric", minute: "2-digit" })}</small></div></header>
+      ${s.yesterday ? `<div class="su-sec"><small>${tx("امبارح")}</small><p><bdi>${esc(s.yesterday)}</bdi></p></div>` : ""}
+      ${s.today ? `<div class="su-sec"><small>${tx("النهارده")}</small><p><bdi>${esc(s.today)}</bdi></p></div>` : ""}
+      ${s.blockers ? `<div class="su-sec su-blk"><small>${icon("alert", "sm")}${tx("معطله")}</small><p><bdi>${esc(s.blockers)}</bdi></p></div>` : ""}
+    </article>`; };
+  $("#view").innerHTML = `
+    <div class="page-head"><div><h1>${tx("الاستاند أب")}</h1><p>${tx("كل واحد بيكتب في دقيقة: عمل إيه، هيعمل إيه، وإيه اللي معطله.")}</p></div></div>
+    <div class="su-days" role="tablist">${days.map((d) => `<button class="${d === day ? "on" : ""}" data-day="${d}">${d === cairoToday() ? tx("النهارده") : d === isoAdd(cairoToday(), -1) ? tx("امبارح") : fmtDayShort(d)}</button>`).join("")}</div>
+    <div class="su-layout">
+      <section class="lb-card su-mine"><header class="hm-head"><h2>${icon("mic")}<span>${isToday ? tx("بتاعي النهارده") : tx("بتاعي")}</span></h2></header>
+        ${isToday ? standupFormHtml(myStandup()) : byUser.get(state.me.id) ? card(state.me) : `<p class="meta">${tx("ما كتبتش اليوم ده.")}</p>`}</section>
+      <div class="su-feed">
+        <div class="su-stats"><span class="spill ok">${tx("{n} كتبوا", { n: written.length })}</span><span class="spill">${tx("{n} لسه", { n: missing.length })}</span>${blockers.length ? `<span class="spill bad">${icon("alert", "sm")}${tx("{n} عندهم حاجة معطلاهم", { n: blockers.length })}</span>` : ""}</div>
+        ${written.length ? `<div class="su-grid">${[...blockers, ...written.filter((p) => !blockers.includes(p))].map(card).join("")}</div>` : `<div class="empty sm"><div class="ill">${icon("mic")}</div><b>${tx("محدش كتب لسه")}</b></div>`}
+        ${missing.length ? `<div class="nodata"><h4>${tx("لسه ما كتبوش")}</h4><div class="nodata-list">${missing.map((p) => `<span class="nd-chip">${avatar(p, "sm")}${esc(p.full_name)}</span>`).join("")}</div></div>` : ""}
+      </div>
+    </div>`;
+  $$("[data-day]").forEach((b) => b.onclick = () => { state.suDay = b.dataset.day; state.animate = false; renderStandup(); });
+  wireStandupForm($("#view"), () => { state.animate = false; renderStandup(); });
+  loadStandups().then(() => { if (currentRoute().page === "standup" && !$("#su-form textarea:focus")) { const before = JSON.stringify(byUser.size); const now = (state.standups || []).filter((s) => s.day === day).length; if (String(now) !== before) { state.animate = false; renderStandup(); } } });
+}
+
+/* ---------- timeline ---------- */
+function renderTimeline() {
+  const tl = state.tl || (state.tl = { span: 42, from: isoAdd(cairoToday(), -7), project: "", mine: false });
+  const to = isoAdd(tl.from, tl.span - 1), N = tl.span;
+  const visible = state.tasks.filter((t) => t.status !== "backlog" && (t.deadline || t.start_date) && (!tl.project || t.project_id === tl.project) && (!tl.mine || t.assignees.includes(state.me.id)));
+  const inRange = visible.filter((t) => { const s = t.start_date || t.deadline, e = t.deadline || t.start_date; return e >= tl.from && s <= to; });
+  const mss = (state.milestones || []).filter((m) => m.due_date && m.due_date >= tl.from && m.due_date <= to && (!tl.project || planPath(m).o?.project_id === tl.project));
+  const pos = (iso) => Math.max(0, Math.min(N, isoDiff(tl.from, iso)));
+  const groups = new Map();
+  inRange.forEach((t) => { const k = t.project_id || ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); });
+  const order = [...groups.keys()].sort((a, b) => (state.projects.findIndex((p) => p.id === a) + 1 || 999) - (state.projects.findIndex((p) => p.id === b) + 1 || 999));
+  const todayX = isoDiff(tl.from, cairoToday());
+  const months = []; for (let i = 0; i < N; i++) { const d = isoAdd(tl.from, i); if (i === 0 || d.endsWith("-01")) months.push([i, new Date(d + "T12:00:00").toLocaleDateString(LOCALE(), { month: "long", year: "numeric" })]); }
+  const dayCells = Array.from({ length: N }, (_, i) => { const d = new Date(isoAdd(tl.from, i) + "T12:00:00"); return `<span class="tl-d ${[5, 6].includes(d.getDay()) ? "we" : ""} ${i === todayX ? "today" : ""}">${N <= 60 ? d.getDate() : ""}</span>`; }).join("");
+  const bar = (t) => {
+    const s = t.start_date && t.start_date <= (t.deadline || t.start_date) ? t.start_date : (t.deadline || t.start_date), e = t.deadline || t.start_date;
+    const a = pos(s), b = pos(e) + 1, late = isOverdue(t), done = t.status === "done";
+    return `<div class="tl-row"><button class="tl-lbl" data-open="${t.id}">${tnoHtml(t)}<b>${esc(t.title)}</b><span class="tl-av">${t.assignees.slice(0, 3).map(profile).filter(Boolean).map((p) => avatar(p, "sm")).join("")}</span></button>
+      <div class="tl-track"><button class="tl-bar st-${t.status} ${late ? "late" : ""} ${done ? "done" : ""} ${s < tl.from ? "cut-s" : ""} ${e > to ? "cut-e" : ""}" data-open="${t.id}" style="--a:${a};--b:${b}" title="${esc(t.title)} · ${fmtDate(s)} → ${fmtDate(e)}"><span>${t.progress && b - a >= 3 ? t.progress + "%" : ""}</span><i style="width:${done ? 100 : t.progress || 0}%"></i></button></div></div>`;
+  };
+  $("#view").innerHTML = `
+    <div class="page-head"><div><h1>${tx("الجدول الزمني")}</h1><p>${tx("المهام والأهداف المرحلية على محور الوقت، من تاريخ البداية لتاريخ التسليم.")}</p></div>
+      <div class="head-tools">
+        <select class="input sm" id="tl-proj"><option value="">${tx("كل المشاريع")}</option>${state.projects.filter((p) => p.status !== "archived").map((p) => `<option value="${p.id}" ${tl.project === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+        <label class="bl-toggle"><input type="checkbox" id="tl-mine" ${tl.mine ? "checked" : ""}><i></i>${tx("مهامي بس")}</label>
+        <div class="seg seg-sm">${[[14, "أسبوعين"], [42, "6 أسابيع"], [90, "3 شهور"]].map(([n, l]) => `<label><input type="radio" name="tl-span" value="${n}" ${tl.span === n ? "checked" : ""}><span>${tx(l)}</span></label>`).join("")}</div>
+        <div class="tl-nav"><button class="icon-btn flip" id="tl-prev" aria-label="${tx("قبل")}">${icon("chev", "sm")}</button><button class="btn sm ghost" id="tl-today">${tx("النهارده")}</button><button class="icon-btn" id="tl-next" aria-label="${tx("بعد")}">${icon("chev", "sm")}</button></div>
+      </div></div>
+    <div class="tl-card" style="--n:${N}">
+      <div class="tl-head"><div class="tl-corner">${tx("{n} مهمة", { n: inRange.length })}</div>
+        <div class="tl-scale"><div class="tl-months">${months.map(([i, l]) => `<span style="--a:${i}">${esc(l)}</span>`).join("")}</div><div class="tl-days">${dayCells}</div></div></div>
+      <div class="tl-body">
+        ${todayX >= 0 && todayX < N ? `<span class="tl-now" style="--a:${todayX}"></span>` : ""}
+        ${mss.length ? `<div class="tl-group"><div class="tl-gh">${icon("flag", "sm")}${tx("الأهداف المرحلية")}</div>${mss.map((m) => `<div class="tl-row"><button class="tl-lbl" data-ms="${m.id}"><b>${esc(m.title)}</b><small>${msProgress(m)}%</small></button><div class="tl-track"><button class="tl-ms ${msProgress(m) >= 100 ? "done" : m.due_date < cairoToday() ? "late" : ""}" data-ms="${m.id}" style="--a:${pos(m.due_date)}" title="${esc(m.title)} · ${fmtDate(m.due_date)}"></button></div></div>`).join("")}</div>` : ""}
+        ${order.map((k) => { const p = project(k); return `<div class="tl-group"><div class="tl-gh"><i class="dot" style="background:${esc(p?.color || "var(--ink-3)")}"></i>${esc(p?.name || tx("من غير مشروع"))}<span class="wk-n">${groups.get(k).length}</span></div>
+          ${groups.get(k).sort((a, b) => (a.start_date || a.deadline).localeCompare(b.start_date || b.deadline)).map(bar).join("")}</div>`; }).join("")}
+        ${!inRange.length && !mss.length ? `<div class="empty sm"><div class="ill">${icon("calendar")}</div><b>${tx("مفيش مهام ليها مواعيد في الفترة دي")}</b>${tx("المهام بتظهر هنا لما يكون ليها تاريخ بداية أو تسليم.")}</div>` : ""}
+      </div>
+    </div>
+    ${visible.length - inRange.length > 0 ? `<p class="meta">${tx("{n} مهمة تانية مواعيدها برّه الفترة دي.", { n: visible.length - inRange.length })}</p>` : ""}`;
+  const re = () => { state.animate = false; renderTimeline(); };
+  $("#tl-proj").onchange = (e) => { tl.project = e.target.value; re(); };
+  $("#tl-mine").onchange = (e) => { tl.mine = e.target.checked; re(); };
+  $$("input[name=tl-span]").forEach((r) => r.onchange = () => { tl.span = Number(r.value); tl.from = isoAdd(cairoToday(), -Math.round(tl.span / 6)); re(); });
+  const step = Math.max(7, Math.round(N / 3));
+  $("#tl-prev").onclick = () => { tl.from = isoAdd(tl.from, -step); re(); };
+  $("#tl-next").onclick = () => { tl.from = isoAdd(tl.from, step); re(); };
+  $("#tl-today").onclick = () => { tl.from = isoAdd(cairoToday(), -Math.round(N / 6)); re(); };
+  $$("#view [data-open]").forEach((b) => b.onclick = () => openTask(b.dataset.open));
+  $$("#view [data-ms]").forEach((b) => b.onclick = () => openMilestone(b.dataset.ms));
+}
+
+/* ---------- global search (Ctrl/⌘ K) ---------- */
+function navPages() {
+  return navModel().flatMap((x) => x.items ? x.items : [x]).concat([{ k: "settings", l: "الإعدادات", ic: "settings" }]);
+}
+function openSearch() {
+  if ($("#cmdk")) return;
+  const root = document.createElement("div");
+  root.className = "overlay confirm-layer cmdk-layer"; root.id = "cmdk";
+  root.setAttribute("role", "dialog"); root.setAttribute("aria-modal", "true"); root.setAttribute("aria-label", tx("بحث"));
+  root.innerHTML = `<div class="cmdk"><div class="cmdk-in">${icon("search")}<input type="search" placeholder="${tx("دوّر على مهمة، رقم مهمة، مشروع، هدف، أو زميل…")}" autocomplete="off" aria-label="${tx("بحث")}"><kbd>Esc</kbd></div><div class="cmdk-list" role="listbox"></div>
+    <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> ${tx("تنقل")}</span><span><kbd>Enter</kbd> ${tx("افتح")}</span></div></div>`;
+  document.body.append(root);
+  const input = $("input", root), list = $(".cmdk-list", root);
+  let results = [], sel = 0;
+  const norm = (s) => String(s || "").toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي");
+  const close = () => { document.removeEventListener("keydown", onKey, true); root.classList.add("closing"); setTimeout(() => root.remove(), reduceMotion ? 0 : 150); };
+  const go = (r) => { close(); r.run(); };
+  const build = () => {
+    const q = norm(input.value.trim()), num = q.replace(/^#/, "");
+    const hit = (s) => !q || norm(s).includes(q);
+    const out = [];
+    const tasks = state.tasks.filter((t) => (num && /^\d+$/.test(num) && String(t.task_no) === num) || (q && hit(t.title)))
+      .sort((a, b) => (b.assignees.includes(state.me.id) - a.assignees.includes(state.me.id)) || (a.status === "done") - (b.status === "done")).slice(0, 7);
+    if (!q) sortTasks(state.tasks.filter((t) => t.assignees.includes(state.me.id) && !["done", "backlog"].includes(t.status))).slice(0, 5).forEach((t) => tasks.push(t));
+    if (tasks.length) out.push([q ? tx("المهام") : tx("مهامي المفتوحة"), tasks.map((t) => ({ ic: "tasks", html: `${tnoHtml(t)}<b>${esc(t.title)}</b>${statusPill(t)}`, run: () => openTask(t.id) }))]);
+    if (q) {
+      const projs = state.projects.filter((p) => hit(p.name)).slice(0, 4);
+      if (projs.length) out.push([tx("المشاريع"), projs.map((p) => ({ ic: "projects", html: `<i class="dot" style="background:${esc(p.color || "var(--brand)")}"></i><b>${esc(p.name)}</b>`, run: () => { location.hash = `#/tasks?project=${p.id}`; } }))]);
+      const ppl = state.profiles.filter((p) => p.active && (hit(p.full_name) || hit(p.username) || hit(p.job_title))).slice(0, 5);
+      if (ppl.length) out.push([tx("الناس"), ppl.map((p) => ({ ic: "user", html: `${avatar(p, "sm")}<b>${esc(p.full_name)}</b><small>${esc(p.job_title || "")}</small>`, run: () => canViewTasksOf(p.id) ? (location.hash = `#/tasks?user=${p.id}`) : (location.hash = `#/chat?with=${p.id}`) }))]);
+      const goals = [...(state.okrs || []).filter((o) => hit(o.title)).map((o) => ({ ic: "target", html: `<b>${esc(o.title)}</b><small>${okrProgress(o)}%</small>`, run: () => { location.hash = "#/okrs"; } })),
+        ...(state.milestones || []).filter((m) => hit(m.title)).map((m) => ({ ic: "flag", html: `<b>${esc(m.title)}</b><small>${msProgress(m)}%</small>`, run: () => openMilestone(m.id) }))].slice(0, 5);
+      if (goals.length) out.push([tx("الأهداف"), goals]);
+    }
+    const pages = navPages().filter((p) => hit(tx(p.l)) || hit(p.l)).slice(0, q ? 4 : 6);
+    if (pages.length) out.push([tx("الصفحات"), pages.map((p) => ({ ic: p.ic, html: `<b>${tx(p.l)}</b>`, run: () => { location.hash = "#/" + p.k; } }))]);
+    out.push([tx("إجراءات"), [{ ic: "plus", html: `<b>${tx("مهمة جديدة")}</b><kbd>N</kbd>`, run: () => openNewTask() }, ...(V38() ? [{ ic: "mic", html: `<b>${tx("اكتب الاستاند أب")}</b>`, run: () => { location.hash = "#/standup"; } }] : [])].filter((a) => !q || norm(a.html).includes(q))]);
+    results = out.flatMap(([, items]) => items);
+    sel = Math.min(sel, Math.max(0, results.length - 1));
+    let i = 0;
+    list.innerHTML = out.filter(([, it]) => it.length).map(([h, items]) => `<div class="cmdk-g"><h5>${h}</h5>${items.map((r) => `<button class="cmdk-it ${i === sel ? "on" : ""}" data-i="${i++}" role="option">${icon(r.ic, "sm")}<span class="cmdk-t">${r.html}</span></button>`).join("")}</div>`).join("")
+      || `<p class="cmdk-empty">${tx("مفيش نتايج لـ «{q}»", { q: esc(input.value) })}</p>`;
+    $$("[data-i]", list).forEach((b) => { b.onclick = () => go(results[+b.dataset.i]); b.onmousemove = () => { if (sel !== +b.dataset.i) { sel = +b.dataset.i; mark(); } }; });
+  };
+  const mark = () => { $$("[data-i]", list).forEach((b) => b.classList.toggle("on", +b.dataset.i === sel)); $(`[data-i="${sel}"]`, list)?.scrollIntoView({ block: "nearest" }); };
+  const onKey = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); sel = Math.min(results.length - 1, sel + 1); mark(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(0, sel - 1); mark(); }
+    else if (e.key === "Enter" && results[sel]) { e.preventDefault(); go(results[sel]); }
+  };
+  document.addEventListener("keydown", onKey, true);
+  root.addEventListener("mousedown", (e) => { if (e.target === root) close(); });
+  input.oninput = () => { sel = 0; build(); };
+  build();
+  setTimeout(() => input.focus(), 30);
+}
+document.addEventListener("keydown", (e) => {
+  if (!state.me || !$("#view")) return;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+  if ((e.key === "k" || e.key === "K") && (e.ctrlKey || e.metaKey)) { e.preventDefault(); openSearch(); }
+  else if (e.key === "/" && !typing && !$("#modal-root").innerHTML) { e.preventDefault(); openSearch(); }
+});
+
+/* ---------- analytics: where work waits, how long things take ---------- */
+const STATUS_LABEL = (k) => tx(STATUS[k] || k);
+function renderInsights() {
+  if (!V38()) { location.replace("#/performance"); return; }
+  const st = state.ins || (state.ins = { days: 90, team: "" });
+  $("#view").innerHTML = `
+    <div class="page-head"><div><h1>${tx("فين الشغل بيقف")}</h1><p>${tx("المهام بتقعد قد إيه في كل حالة، وكل واحد بياخد قد إيه من البداية للتسليم.")}</p></div>
+      <div class="head-tools">${state.teamsReady && state.teams.length ? `<select class="input sm" id="in-team"><option value="">${tx("كل التيمات")}</option>${state.teams.map((t) => `<option value="${t.id}" ${st.team === t.id ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select>` : ""}
+        <div class="seg seg-sm">${[[30, "آخر 30 يوم"], [90, "آخر 3 شهور"], [180, "آخر 6 شهور"]].map(([d, l]) => `<label><input type="radio" name="in-days" value="${d}" ${st.days === d ? "checked" : ""}><span>${tx(l)}</span></label>`).join("")}</div></div></div>
+    <div class="ins-grid">
+      <section class="lb-card"><header class="hm-head"><h2>${icon("clock")}<span>${tx("متوسط الوقت في كل حالة")}</span></h2></header><div id="ins-flow"><div class="lb-skel">${"<i></i>".repeat(4)}</div></div></section>
+      <section class="lb-card"><header class="hm-head"><h2>${icon("users")}<span>${tx("من البداية للتسليم")}</span></h2></header><div id="ins-cycle"><div class="lb-skel">${"<i></i>".repeat(4)}</div></div></section>
+    </div>`;
+  $$("input[name=in-days]").forEach((r) => r.onchange = () => { st.days = Number(r.value); renderInsights(); });
+  const tm = $("#in-team"); if (tm) tm.onchange = () => { st.team = tm.value; renderInsights(); };
+  const fmtH = (h) => h >= 48 ? tx("{n} يوم", { n: (h / 24).toFixed(1).replace(/\.0$/, "") }) : h >= 1 ? tx("{n} ساعة", { n: Math.round(h) }) : tx("أقل من ساعة");
+  sb.rpc("status_flow", { p_days: st.days, p_team: st.team || null }).then(({ data, error }) => {
+    const box = $("#ins-flow"); if (!box) return;
+    if (error) { box.innerHTML = `<p class="err">${esc(friendly(error))}</p>`; return; }
+    const order = ["backlog", "todo", "in_progress", "review", "blocked"], rows = order.map((k) => (data || []).find((r) => r.status === k)).filter(Boolean);
+    const max = Math.max(1, ...rows.map((r) => Number(r.avg_hours)));
+    const worst = rows.filter((r) => r.status !== "backlog").sort((a, b) => b.avg_hours - a.avg_hours)[0];
+    box.innerHTML = rows.length ? `${worst ? `<div class="ins-hint">${icon("alert", "sm")}<span>${tx("أطول وقف بيحصل في «{s}»: المهمة بتقعد فيها {t} في المتوسط.", { s: STATUS_LABEL(worst.status), t: fmtH(Number(worst.avg_hours)) })}</span></div>` : ""}
+      <div class="ins-bars">${rows.map((r) => `<div class="ins-bar"><span class="pill s-${r.status}">${STATUS_LABEL(r.status)}</span><div class="ib-track"><i class="s-${r.status}" style="width:${Math.max(3, (Number(r.avg_hours) / max) * 100)}%"></i></div><b>${fmtH(Number(r.avg_hours))}</b><small>${tx("النص: {m} · {n} مهمة", { m: fmtH(Number(r.median_hours)), n: r.tasks })}</small></div>`).join("")}</div>`
+      : `<p class="meta">${tx("مفيش بيانات كفاية في الفترة دي.")}</p>`;
+  });
+  sb.rpc("cycle_times", { p_days: st.days }).then(({ data, error }) => {
+    const box = $("#ins-cycle"); if (!box) return;
+    if (error) { box.innerHTML = `<p class="err">${esc(friendly(error))}</p>`; return; }
+    const rows = (data || []).map((r) => ({ ...r, p: profile(r.user_id) })).filter((r) => r.p && (!st.team || r.p.team_id === st.team)).sort((a, b) => b.done - a.done);
+    const max = Math.max(1, ...rows.map((r) => Number(r.avg_days)));
+    box.innerHTML = rows.length ? `<div class="ins-people">${rows.map((r) => `<div class="ins-p">${avatar(r.p, "sm")}<div class="ins-pn"><b>${esc(r.p.full_name)}</b><small>${tx("{n} مهمة اتسلمت", { n: r.done })}</small></div>
+      <div class="ib-track sm"><i style="width:${Math.max(3, (Number(r.avg_days) / max) * 100)}%"></i></div><b class="ins-d">${tx("{n} يوم", { n: Number(r.avg_days).toFixed(1).replace(/\.0$/, "") })}</b></div>`).join("")}</div>`
+      : `<p class="meta">${tx("مفيش مهام اتسلمت في الفترة دي.")}</p>`;
+  });
+}
+
+/* ---------- quarterly review: one page per person ---------- */
+function reviewPeople() {
+  const me = state.me;
+  const ids = new Set([me.id, ...descendants(me.id).map((p) => p.id)]);
+  ledTeams().forEach((t) => teamMembers(t.id).forEach((p) => ids.add(p.id)));
+  return state.profiles.filter((p) => p.active && (me.is_admin || ids.has(p.id))).sort((a, b) => (b.id === me.id) - (a.id === me.id) || a.full_name.localeCompare(b.full_name, "ar"));
+}
+async function renderReview() {
+  const now = new Date(cairoToday() + "T12:00:00");
+  const rv = state.rv || (state.rv = { user: state.me.id, y: now.getFullYear(), q: Math.floor(now.getMonth() / 3) + 1 });
+  const from = `${rv.y}-${String((rv.q - 1) * 3 + 1).padStart(2, "0")}-01`, to = isoAdd(rv.q === 4 ? `${rv.y + 1}-01-01` : `${rv.y}-${String(rv.q * 3 + 1).padStart(2, "0")}-01`, -1);
+  const p = profile(rv.user) || state.me;
+  const qs = []; for (let y = now.getFullYear(); y >= now.getFullYear() - 1; y--) for (let q = 4; q >= 1; q--) if (`${y}-${String((q - 1) * 3 + 1).padStart(2, "0")}-01` <= cairoToday()) qs.push([y, q]);
+  $("#view").innerHTML = `
+    <div class="page-head"><div><h1>${tx("التقييم الربع سنوي")}</h1><p>${tx("كل حاجة عن الربع في صفحة واحدة: الأهداف، والنقط، والحضور، والاجتماعات الفردية، والشكر.")}</p></div>
+      <div class="head-tools">
+        ${reviewPeople().length > 1 ? `<select class="input sm" id="rv-user">${reviewPeople().map((x) => `<option value="${x.id}" ${x.id === p.id ? "selected" : ""}>${esc(x.full_name)}</option>`).join("")}</select>` : ""}
+        <select class="input sm" id="rv-q">${qs.map(([y, q]) => `<option value="${y}-${q}" ${y === rv.y && q === rv.q ? "selected" : ""}>Q${q} ${y}</option>`).join("")}</select>
+        <button class="btn sm" id="rv-print">${icon("printer", "sm")}PDF</button></div></div>
+    <div id="rv-body"><div class="lb-skel">${"<i></i>".repeat(6)}</div></div>`;
+  const ru = $("#rv-user"); if (ru) ru.onchange = () => { rv.user = ru.value; renderReview(); };
+  $("#rv-q").onchange = (e) => { const [y, q] = e.target.value.split("-").map(Number); rv.y = y; rv.q = q; renderReview(); };
+  const [pts, att, oo, aw] = await Promise.all([
+    sb.rpc("points_between", { p_from: from, p_to: to }),
+    sb.from("attendance").select("day,status").eq("user_id", p.id).gte("day", from).lte("day", to),
+    sb.from("oo_meetings").select("scheduled_at,status,mood,workload,clarity,rating").eq("employee_id", p.id).gte("scheduled_at", from).lte("scheduled_at", to + "T23:59:59"),
+    sb.from("points_awards").select("points,reason,given_by,created_at").eq("user_id", p.id).gte("created_at", from).lte("created_at", to + "T23:59:59"),
+  ]);
+  const box = $("#rv-body"); if (!box || state.rv.user !== p.id) return;
+  const pr = (pts.data || []).find((r) => r.user_id === p.id) || { points: 0, on_time: 0, late: 0, no_deadline: 0, done_total: 0 };
+  const onTime = pr.on_time + pr.late ? Math.round((pr.on_time * 100) / (pr.on_time + pr.late)) : null;
+  const absent = (att.data || []).filter((r) => r.status === "absent").length, present = (att.data || []).filter((r) => r.status !== "absent").length;
+  const meets = (oo.data || []).filter((m) => m.status === "done");
+  const avg = (k) => { const v = meets.map((m) => m[k]).filter((x) => x != null); return v.length ? (v.reduce((a, b) => a + Number(b), 0) / v.length).toFixed(1) : "—"; };
+  const okrs = (state.okrs || []).filter((o) => o.members.includes(p.id) && o.start_date <= to && o.end_date >= from);
+  const myTasks = state.tasks.filter((t) => t.assignees.includes(p.id));
+  const lateNow = myTasks.filter(isOverdue).length;
+  const thanks = aw.data || [];
+  const stat = (v, l, tone = "") => `<div class="rv-stat ${tone}"><b>${v}</b><span>${l}</span></div>`;
+  box.innerHTML = `<div class="rv-doc" id="rv-doc">
+    <header class="rv-head">${avatar(p, "lg")}<div><h2>${esc(p.full_name)}</h2><p>${esc(p.job_title || "")}${teamOf(p.id) ? " · " + esc(teamOf(p.id).name) : ""}</p></div><div class="rv-q"><b>Q${rv.q} ${rv.y}</b><small>${fmtDate(from)} — ${fmtDate(to)}</small></div></header>
+    <section class="rv-sec"><h3>${icon("chart", "sm")}${tx("المهام والنقط")}</h3><div class="rv-stats">
+      ${stat(pr.done_total, tx("مهمة اتسلمت"))}${stat(onTime === null ? "—" : onTime + "%", tx("في ميعادها"), onTime !== null && onTime < 60 ? "bad" : "ok")}${stat(pr.points, tx("نقطة أداء"))}${stat(lateNow, tx("متأخرة دلوقتي"), lateNow ? "bad" : "")}</div></section>
+    <section class="rv-sec"><h3>${icon("target", "sm")}${tx("الأهداف")}</h3>
+      ${okrs.length ? okrs.map((o) => { const pc = okrProgress(o); return `<div class="rv-goal"><div class="hm-gt"><b>${esc(o.title)}</b><span class="hm-pct">${pc}%</span></div><div class="hm-bar"><span style="width:${pc}%"></span></div>${Number(o.kr_target) ? `<small>${esc(o.kr_label || tx("النتيجة المستهدفة"))}: <b dir="ltr">${Number(o.kr_current)} / ${Number(o.kr_target)} ${esc(o.kr_unit || "")}</b></small>` : ""}</div>`; }).join("") : `<p class="meta">${tx("مفيش أهداف في الربع ده.")}</p>`}</section>
+    <section class="rv-sec"><h3>${icon("trophy", "sm")}${tx("الحضور")}</h3><div class="rv-stats">${stat(present, tx("حضور"), "ok")}${stat(absent, tx("غياب"), absent >= 3 ? "bad" : "")}${stat(present + absent ? Math.round((present * 100) / (present + absent)) + "%" : "—", tx("نسبة الحضور"))}</div></section>
+    <section class="rv-sec"><h3>${icon("meet", "sm")}${tx("الاجتماعات الفردية")}</h3>${meets.length ? `<div class="rv-stats">${stat(meets.length, tx("اجتماع"))}${stat(avg("mood"), tx("متوسط الحالة (من 5)"))}${stat(avg("workload"), tx("متوسط ضغط الشغل"))}${stat(avg("clarity"), tx("وضوح الأهداف (من 5)"))}</div>` : `<p class="meta">${tx("مفيش اجتماعات فردية اتعملت في الربع ده، أو مش من حقك تشوفها.")}</p>`}</section>
+    <section class="rv-sec"><h3>${icon("trophy", "sm")}${tx("الشكر")}</h3>${thanks.length ? `<div class="rv-thanks">${thanks.map((a) => `<div class="rv-th"><b>+${a.points}</b><span><bdi>${esc(a.reason || "")}</bdi></span><small>${esc(profile(a.given_by)?.full_name || "")} · ${fmtDate(a.created_at)}</small></div>`).join("")}</div>` : `<p class="meta">${tx("مفيش نقط شكر في الربع ده.")}</p>`}</section>
+    <section class="rv-sec rv-notes"><h3>${icon("edit", "sm")}${tx("ملاحظات المدير")}</h3><div class="rv-lines"></div></section>
+  </div>`;
+  $("#rv-print").onclick = () => printDoc(`<div class="rv-print">${$("#rv-doc").outerHTML}</div>`, `${tx("التقييم الربع سنوي")} — ${p.full_name} Q${rv.q} ${rv.y}`);
+}
+
+/* ---------- calendar feed ---------- */
+const calendarUrl = (token) => `${SUPABASE_URL}/functions/v1/calendar?t=${token}`;
+function calendarCardHtml() {
+  if (!V38()) return "";
+  return `<section class="set-card">
+    <div class="set-head"><div class="ico">${icon("calendar")}</div><div><h3>${tx("ربط بالكاليندر")}</h3><p>${tx("مواعيد تسليم مهامك واجتماعاتك الفردية تظهر في Google Calendar أو Outlook، وبتتحدث لوحدها.")}</p></div></div>
+    <div id="cal-box"><button class="btn" id="cal-get">${icon("link", "sm")}${tx("اعمل اللينك بتاعي")}</button></div>
+  </section>`;
+}
+function wireCalendarCard() {
+  const btn = $("#cal-get"); if (!btn) return;
+  const show = (token) => {
+    const url = calendarUrl(token);
+    $("#cal-box").innerHTML = `<div class="cal-link"><input class="input" readonly dir="ltr" value="${esc(url)}" aria-label="${tx("لينك الكاليندر")}"><button class="btn sm primary" id="cal-copy">${icon("copy", "sm")}${tx("نسخ")}</button></div>
+      <ol class="cal-steps"><li>${tx("Google Calendar: من «Other calendars» اختار «+» ثم «From URL» والصق اللينك.")}</li><li>${tx("Outlook: «Add calendar» ثم «Subscribe from web» والصق اللينك.")}</li></ol>
+      <p class="meta">${tx("اللينك ده خاص بيك، ما تبعتهوش لحد. لو اتسرّب اعمل واحد جديد والقديم هيقف.")} <button class="btn-link" id="cal-reset">${tx("لينك جديد")}</button></p>`;
+    $("#cal-copy").onclick = () => navigator.clipboard?.writeText(url).then(() => toast(tx("اتنسخ اللينك")), () => {});
+    $("#cal-reset").onclick = async () => { if (!(await confirmDialog({ title: tx("تعمل لينك جديد؟"), body: tx("اللينك القديم هيبطل يشتغل، ولازم تحط الجديد في الكاليندر تاني."), ok: tx("لينك جديد"), danger: false }))) return; const { data, error } = await sb.rpc("calendar_token", { p_reset: true }); if (error) return toast(friendly(error), true); show(data); toast(tx("اتعمل لينك جديد")); };
+  };
+  btn.onclick = async () => { const { data, error } = await sb.rpc("calendar_token", { p_reset: false }); if (error) return toast(friendly(error), true); show(data); };
+}
+function navLayoutCardHtml() {
+  const cur = document.body.classList.contains("nav-side") ? "side" : "top";
+  return `<section class="set-card">
+    <div class="set-head"><div class="ico">${icon("rows")}</div><div><h3>${tx("مكان القايمة")}</h3><p>${tx("القايمة فوق ولا على الجنب.")}</p></div></div>
+    <div class="choice-grid two" role="radiogroup">
+      ${[["top", "فوق"], ["side", "على الجنب"]].map(([k, l]) => `<button class="choice theme nav-pick ${cur === k ? "on" : ""}" data-nav-pick="${k}" role="radio" aria-checked="${cur === k}">
+        <span class="preview nv-${k}" aria-hidden="true"><i class="pv-bar"></i><i class="pv-line"></i><i class="pv-line short"></i><i class="pv-card"></i></span><b>${tx(l)}</b>${cur === k ? `<span class="tick">${icon("check", "sm")}</span>` : ""}</button>`).join("")}
+    </div></section>`;
+}
+function applyNavLayout(v) {
+  const side = v === "side" && !matchMedia("(max-width: 960px)").matches;
+  document.body.classList.toggle("nav-side", v === "side");
+  document.body.classList.toggle("nav-top", v !== "side");
+  return side;
+}
+const navPref = () => state.me?.pref_nav || localStorage.getItem("dtt.nav") || "top";
+
+async function suRealtime() {
+  await loadStandups();
+  if (currentRoute().page === "standup" && !$("#su-form textarea:focus") && !$("#modal-root").innerHTML) { state.animate = false; renderStandup(); }
+}
