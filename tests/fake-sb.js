@@ -17,7 +17,7 @@ const db = {
   task_statuses: [],
   tasks: [], task_assignees: [], task_subtasks: [], task_links: [], task_comments: [], task_files: [], task_activity: [],
   task_delete_requests: [], notifications: [], messages: [], chat_groups: [], chat_group_members: [], group_messages: [],
-  standups: [], task_recurrences: [], onboarding_items: [{ id: 'ob1', title: 'ادخل على الحسابات', days: 0, position: 1 }, { id: 'ob2', title: 'أول اجتماع فردي', days: 5, position: 2 }], attendance: [], attendance_sessions: [], attendance_takers: [], points_awards: [], weekly_updates: [], report_periods: [], standup_settings: [],
+  work_settings: [{ id: 1, weekend: [5, 6] }], holidays: [], standups: [], task_recurrences: [], onboarding_items: [{ id: 'ob1', title: 'ادخل على الحسابات', days: 0, position: 1 }, { id: 'ob2', title: 'أول اجتماع فردي', days: 5, position: 2 }], attendance: [], attendance_sessions: [], attendance_takers: [], points_awards: [], weekly_updates: [], report_periods: [], standup_settings: [],
 };
 [["جديدة", "#64748B", "todo"], ["قيد التنفيذ", "#0B6FC4", "in_progress"], ["مراجعة", "#7A4FD0", "review"], ["مكتملة", "#17996A", "done"], ["متوقفة", "#D13B47", "blocked"]]
   .forEach(([name, color, kind], i) => db.task_statuses.push({ id: "c-" + kind, project_id: "p1", name, color, kind, position: i, created_at: now() }));

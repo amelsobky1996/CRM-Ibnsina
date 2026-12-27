@@ -94,7 +94,15 @@ const fmtDateTime = (d) => d ? new Date(d).toLocaleString(LOCALE(),
 const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 const daysUntil = (dateStr) => Math.round((new Date(dateStr + "T00:00:00") - today()) / 86400000);
 const fmtSize = (b) => b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(0) + " KB" : (b / 1048576).toFixed(1) + " MB";
-const isOverdue = (t) => t.status !== "done" && t.status !== "backlog" && t.deadline && daysUntil(t.deadline) < 0;
+// working days (DB v40): weekly days off + official holidays don't count as late days
+const isWorkday = (iso) => { const wc = state.workCal; const dow = new Date(iso + "T12:00:00").getDay(); return !(wc?.weekend || [5, 6]).includes(dow) && !wc?.holidays?.has(iso); };
+function lateDays(due, day) {
+  if (!due || !day || day <= due) return 0;
+  let n = 0, d = new Date(due + "T12:00:00");
+  for (let i = 0; i < 400; i++) { d.setDate(d.getDate() + 1); const iso = d.toISOString().slice(0, 10); if (iso > day) break; if (isWorkday(iso)) n++; }
+  return n;
+}
+const isOverdue = (t) => t.status !== "done" && t.status !== "backlog" && t.deadline && daysUntil(t.deadline) < 0 && lateDays(t.deadline, cairoToday()) > 0;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function toast(msg, bad = false) {
@@ -537,7 +545,7 @@ async function boot(userId) {
     if (!state.me) throw new Error("لا يوجد ملف موظف مرتبط بهذا الحساب");
     if (!state.me.active) return logout("الحساب ده موقوف. كلّم مديرك.");
     syncPrefsFromProfile();
-    await Promise.all([loadTasks(), loadProjects(), loadStatuses(), loadNotifs(), loadMessages(), loadAttMeta(), loadGroups().catch((e) => console.error(e)), loadPlans().catch((e) => console.error(e)), loadOO().catch((e) => console.error(e)), loadTeams(), loadV38().catch((e) => console.error(e))]);
+    await Promise.all([loadTasks(), loadProjects(), loadStatuses(), loadNotifs(), loadMessages(), loadAttMeta(), loadGroups().catch((e) => console.error(e)), loadPlans().catch((e) => console.error(e)), loadOO().catch((e) => console.error(e)), loadTeams(), loadV38().catch((e) => console.error(e)), loadWorkCal().catch(() => {})]);
     renderShell();
     subscribe();
     syncPush();
@@ -1259,10 +1267,10 @@ function sortTasks(list) {
 function deadlineCell(t) {
   if (!t.deadline) return `<span class="t-deadline">${icon("calendar", "sm")}بدون موعد</span>`;
   if (t.status === "done") return `<span class="t-deadline">${icon("calendar", "sm")}${fmtDate(t.deadline)}</span>`;
-  const d = daysUntil(t.deadline);
-  const cls = d < 0 ? "overdue" : d <= 2 ? "soon" : "";
-  const label = d < 0 ? tx("متأخرة {n} يوم", { n: -d }) : d === 0 ? "النهارده" : d === 1 ? "بكرة" : fmtDate(t.deadline);
-  return `<span class="t-deadline ${cls}" title="${fmtDate(t.deadline)}">${icon(d < 0 ? "flame" : "calendar", "sm")}${label}</span>`;
+  const d = daysUntil(t.deadline), late = d < 0 ? lateDays(t.deadline, cairoToday()) : 0;
+  const cls = late ? "overdue" : d <= 2 ? "soon" : "";
+  const label = late ? tx("متأخرة {n} يوم", { n: late }) : d < 0 ? tx("كان {d} (إجازة)", { d: fmtDate(t.deadline) }) : d === 0 ? "النهارده" : d === 1 ? "بكرة" : fmtDate(t.deadline);
+  return `<span class="t-deadline ${cls}" title="${fmtDate(t.deadline)}">${icon(late ? "flame" : "calendar", "sm")}${label}</span>`;
 }
 
 const progressCell = (t) =>
@@ -2556,6 +2564,7 @@ function notifText(n) {
     case "unblocked": return tx("{b} خلصت — تقدر تبدأ {title}", { b: `<b>«${esc(n.data?.blocker || "")}»</b>`, title });
     case "digest": return tx("فريقك الأسبوع ده: {d} اتسلمت، {l} متأخرة، {b} حاجة معطلاهم", { d: `<b>${esc(n.data?.done ?? 0)}</b>`, l: `<b>${esc(n.data?.late ?? 0)}</b>`, b: `<b>${esc(n.data?.blockers ?? 0)}</b>` });
     case "blocker": return tx("{actor} عنده حاجة معطلاه", { actor }) + (n.data?.excerpt ? ` — ${esc(n.data.excerpt)}` : "");
+    case "birthday": return tx("النهارده عيد ميلاد {name} 🎂 قوله كل سنة وانت طيب!", { name: `<b>${esc(n.data?.name || "")}</b>` });
     default: return title;
   }
 }
@@ -2609,6 +2618,7 @@ function toggleNotifPanel(refresh = false) {
     if (n && n.type === "one_on_one") { location.hash = "#/oneonone?m=" + (n.data?.meeting_id || ""); if (currentRoute().page === "oneonone") renderOneOnOne(); }
     else if (n && n.type === "kudos") { /* nothing to open */ }
     else if (n && n.type === "digest") { location.hash = "#/team"; }
+    else if (n && n.type === "birthday" && n.data?.user_id) { location.hash = `#/chat?with=${n.data.user_id}`; }
     else if (n && n.type === "blocker") { state.suDay = n.data?.day || cairoToday(); location.hash = "#/standup"; if (currentRoute().page === "standup") route(); }
     else if (n && n.type === "okr") { state.okrTab = "mine"; state.okrQ = ""; location.hash = "#/okrs"; if (currentRoute().page === "okrs") route(); }
     else if (n && n.type === "milestone") { if (msById(n.data?.milestone_id)) openMilestone(n.data.milestone_id); else location.hash = "#/milestones"; }
@@ -4026,7 +4036,7 @@ async function ooSummary(m) {
   const days = Math.max(1, Math.ceil((until - since) / 86400000));
   const mine = state.tasks.filter((t) => t.assignees.includes(emp));
   const done = mine.filter((t) => t.status === "done" && t.completed_at && new Date(t.completed_at) >= since && new Date(t.completed_at) <= until);
-  const late = done.filter((t) => t.deadline && t.completed_at.slice(0, 10) > t.deadline);
+  const late = done.filter((t) => t.deadline && lateDays(t.deadline, ymd(new Date(t.completed_at))) > 0);
   const open = mine.filter((t) => t.status !== "done" && t.status !== "backlog");
   let pts = null;
   try { const rows = await loadPoints(days); pts = rows.find((r) => r.user_id === emp) || null; } catch {}
@@ -4924,7 +4934,7 @@ function buildReport() {
   const people = (state.me.is_admin ? state.profiles.filter((p) => p.id !== state.me.id) : descendants(state.me.id)).filter((p) => p.active);
   const ids = new Set(people.map((p) => p.id));
   const doneDay = (t) => ymd(new Date(t.completed_at));
-  const onTimeT = (t) => t.deadline && doneDay(t) <= t.deadline;
+  const onTimeT = (t) => t.deadline && lateDays(t.deadline, doneDay(t)) === 0;
   const rows = people.map((p) => {
     const mine = state.tasks.filter((t) => t.assignees.includes(p.id));
     const completed = mine.filter((t) => t.status === "done" && inRange(t.completed_at));
@@ -5000,7 +5010,7 @@ function renderReports() {
         ${R.overdueList.length ? `<ul class="rep-list">${R.overdueList.map((t) => `<li>
           <span class="dot late"></span>
           <div><b>${esc(t.title)}</b><small>${names(t)} · ${tx("الموعد كان {d}", { d: fmtDate(t.deadline) })}</small></div>
-          <span class="lvl-pill lvl-bad">${tx("متأخرة {n} يوم", { n: -daysUntil(t.deadline) })}</span></li>`).join("")}</ul>`
+          <span class="lvl-pill lvl-bad">${tx("متأخرة {n} يوم", { n: lateDays(t.deadline, cairoToday()) })}</span></li>`).join("")}</ul>`
         : `<p class="meta">مفيش مهام متأخرة. ممتاز!</p>`}
       </section>
     </div>`;
@@ -5048,7 +5058,7 @@ async function exportReportXlsx(R, range) {
     ], [36, 28, 20, 14, 14, 12]), tx("اتسلمت"));
     XLSX.utils.book_append_sheet(wb, sheet([
       [tx("المهمة"), tx("المسؤولين"), tx("المشروع"), tx("الموعد النهائي"), tx("أيام التأخير"), tx("نسبة الإنجاز")],
-      ...R.overdueList.map((t) => [t.title, nm(t), project(t.project_id)?.name || "", t.deadline, -daysUntil(t.deadline), t.progress + "%"]),
+      ...R.overdueList.map((t) => [t.title, nm(t), project(t.project_id)?.name || "", t.deadline, lateDays(t.deadline, cairoToday()), t.progress + "%"]),
     ], [36, 28, 20, 14, 12, 12]), tx("متأخرة"));
     if (LANG !== "en") wb.Workbook = { Views: [{ RTL: true }] };
     XLSX.writeFile(wb, `weekly-report-${ymd(R.start)}.xlsx`);
@@ -6978,7 +6988,7 @@ async function loadWeekly(week) {
   const raw = (dg1 ? (dg1.error ? [] : dg1.data) : dg.data) || [];
   // "late" is judged at the period's end, or today while the period is still running
   const ref = [cairoToday(), addDays(last, 1)].sort()[0];
-  state.wu.digest = raw.map((d) => ({ ...d, late: d.status !== "done" && !!d.deadline && d.deadline < ref, lateDays: d.deadline ? Math.round((new Date(ref) - new Date(d.deadline)) / 864e5) : 0 }));
+  state.wu.digest = raw.map((d) => ({ ...d, late: d.status !== "done" && !!d.deadline && d.deadline < ref && lateDays(d.deadline, addDays(ref, -1)) > 0, lateDays: d.deadline ? lateDays(d.deadline, addDays(ref, -1)) : 0 }));
   if (state.wu.puReady == null) {
     const probe = await sb.from("weekly_updates").select("project_update").limit(1);
     state.wu.puReady = !probe.error;
@@ -7461,10 +7471,12 @@ function renderSettings() {
         <div class="push-row" id="push-row"></div>
       </section>
       ${calendarCardHtml()}
+      ${workCalCardHtml()}
       <p class="meta">الإعدادات دي محفوظة مع حسابك، وبتطبق على أي جهاز تدخل منه.</p>
     </div>`;
   fillPushRow();
   wireCalendarCard();
+  const wco = $("#wc-open"); if (wco) wco.onclick = () => openWorkCalendar();
   $$("[data-nav-pick]").forEach((b) => b.onclick = () => { if (b.getAttribute("aria-checked") !== "true") setNavPref(b.dataset.navPick); });
   $$("[data-lang]").forEach((b) => b.onclick = () => {
     if (b.dataset.lang === LANG) return;
@@ -7502,7 +7514,7 @@ function statsFor(userId) {
   const done = mine.filter((t) => t.status === "done");
   const open = mine.filter((t) => t.status !== "done");
   const withDl = done.filter((t) => t.deadline);
-  const onTime = withDl.filter((t) => t.completed_at && new Date(t.completed_at) <= new Date(t.deadline + "T23:59:59"));
+  const onTime = withDl.filter((t) => t.completed_at && lateDays(t.deadline, ymd(new Date(t.completed_at))) === 0);
   const avg = open.length ? Math.round(open.reduce((s, t) => s + t.progress, 0) / open.length) : null;
   const projects = [...new Set(open.map((t) => t.project_id).filter(Boolean))].map(project).filter(Boolean);
   return {
@@ -7936,7 +7948,7 @@ const REPEAT = { daily: "كل يوم عمل", weekly: "كل أسبوع", monthly
 function recurNext(freq, wd, md, fromIso) {
   let d = isoAdd(fromIso, 1);
   const dow = (iso) => new Date(iso + "T12:00:00").getDay();
-  if (freq === "daily") { while ([5, 6].includes(dow(d))) d = isoAdd(d, 1); return d; }
+  if (freq === "daily") { let n = 0; while (!isWorkday(d) && n++ < 60) d = isoAdd(d, 1); return d; }
   if (freq === "weekly") { while (dow(d) !== Number(wd ?? 0)) d = isoAdd(d, 1); return d; }
   const [y, m] = fromIso.split("-").map(Number);
   let cand = `${y}-${String(m).padStart(2, "0")}-${String(md || 1).padStart(2, "0")}`;
@@ -8191,7 +8203,7 @@ function renderTimeline() {
   const order = [...groups.keys()].sort((a, b) => (state.projects.findIndex((p) => p.id === a) + 1 || 999) - (state.projects.findIndex((p) => p.id === b) + 1 || 999));
   const todayX = isoDiff(tl.from, cairoToday());
   const months = []; for (let i = 0; i < N; i++) { const d = isoAdd(tl.from, i); if (i === 0 || d.endsWith("-01")) months.push([i, new Date(d + "T12:00:00").toLocaleDateString(LOCALE(), { month: "long", year: "numeric" })]); }
-  const dayCells = Array.from({ length: N }, (_, i) => { const d = new Date(isoAdd(tl.from, i) + "T12:00:00"); return `<span class="tl-d ${[5, 6].includes(d.getDay()) ? "we" : ""} ${i === todayX ? "today" : ""}">${N <= 60 ? d.getDate() : ""}</span>`; }).join("");
+  const dayCells = Array.from({ length: N }, (_, i) => { const d = new Date(isoAdd(tl.from, i) + "T12:00:00"); const iso = isoAdd(tl.from, i), hol = state.workCal?.holidays?.get(iso); return `<span class="tl-d ${!isWorkday(iso) ? "we" : ""} ${hol ? "hol" : ""} ${i === todayX ? "today" : ""}" ${hol ? `title="${esc(hol)}"` : ""}>${N <= 60 ? d.getDate() : ""}</span>`; }).join("");
   const bar = (t) => {
     const s = t.start_date && t.start_date <= (t.deadline || t.start_date) ? t.start_date : (t.deadline || t.start_date), e = t.deadline || t.start_date;
     const a = pos(s), b = pos(e) + 1, late = isOverdue(t), done = t.status === "done";
@@ -8478,4 +8490,89 @@ function homeBirthdaysHtml() {
     <header class="hm-head"><h2><span aria-hidden="true">🎂</span><span>${tx("أعياد ميلاد النهارده")}</span></h2></header>
     <div class="bday-list">${list.map((p) => `<div class="bday-p">${avatar(p, "sm")}<b>${esc(p.full_name)}</b><a class="btn sm" href="#/chat?with=${p.id}">${tx("قوله كل سنة وانت طيب")}</a></div>`).join("")}</div>
   </section>`;
+}
+
+/* ---------- working days & official holidays (DB v40) ---------- */
+async function loadWorkCal() {
+  const [ws, hs] = await Promise.all([sb.from("work_settings").select("weekend").eq("id", 1).maybeSingle(), sb.from("holidays").select("day,name").order("day")]);
+  if (ws.error && hs.error) return;
+  state.workCal = { ready: true, weekend: ws.data?.weekend || [5, 6], holidays: new Map((hs.data || []).map((h) => [h.day, h.name])) };
+}
+function workCalCardHtml() {
+  if (!state.workCal?.ready) return "";
+  const wc = state.workCal, up = [...wc.holidays.entries()].filter(([d]) => d >= cairoToday()).slice(0, 4);
+  return `<section class="set-card">
+    <div class="set-head"><div class="ico">${icon("calendar")}</div><div><h3>${tx("أيام الشغل والإجازات")}</h3><p>${tx("أيام الإجازة الأسبوعية والإجازات الرسمية ما بتتحسبش أيام تأخير.")}</p></div></div>
+    <p class="wc-sum">${tx("الإجازة الأسبوعية")}: <b>${wc.weekend.map((d) => tx(WEEKDAYS[d])).join(" و ") || tx("مفيش")}</b></p>
+    ${up.length ? `<ul class="wc-up">${up.map(([d, n]) => `<li><b>${esc(n)}</b><span>${fmtDate(d)}</span></li>`).join("")}</ul>` : `<p class="meta">${tx("مفيش إجازات رسمية جاية متسجلة.")}</p>`}
+    <button class="btn ${state.me.is_admin ? "" : "ghost"}" id="wc-open">${icon(state.me.is_admin ? "edit" : "calendar", "sm")}${state.me.is_admin ? tx("تعديل الإجازات") : tx("كل الإجازات")}</button>
+  </section>`;
+}
+function openWorkCalendar(month) {
+  const wc = state.workCal, admin = state.me.is_admin;
+  const m0 = month || cairoToday().slice(0, 7) + "-01";
+  const first = new Date(m0 + "T12:00:00"), y = first.getFullYear(), mo = first.getMonth();
+  const daysIn = new Date(y, mo + 1, 0).getDate(), lead = first.getDay();
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push(`<span class="wc-d pad"></span>`);
+  for (let d = 1; d <= daysIn; d++) {
+    const iso = `${y}-${String(mo + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`, hol = wc.holidays.get(iso), off = wc.weekend.includes(new Date(iso + "T12:00:00").getDay());
+    cells.push(`<button type="button" class="wc-d ${off ? "off" : ""} ${hol ? "hol" : ""} ${iso === cairoToday() ? "today" : ""}" data-day="${iso}" ${admin && !off ? "" : hol ? "" : "disabled"} title="${esc(hol || (off ? tx("إجازة أسبوعية") : ""))}"><b>${d}</b>${hol ? `<small>${esc(hol)}</small>` : ""}</button>`);
+  }
+  const monthName = first.toLocaleDateString(LOCALE(), { month: "long", year: "numeric" });
+  const prev = new Date(y, mo - 1, 15).toISOString().slice(0, 7) + "-01", next = new Date(y, mo + 1, 15).toISOString().slice(0, 7) + "-01";
+  const inMonth = [...wc.holidays.entries()].filter(([d]) => d.startsWith(m0.slice(0, 7)));
+  const ov = openModal(`
+    <h2>${icon("calendar")} ${tx("أيام الشغل والإجازات")}</h2>
+    <p class="meta">${tx("التأخير بيتحسب بأيام الشغل بس: مهمة ميعادها الخميس واتسلمت الحد بتبقى متأخرة يوم واحد.")}</p>
+    <div class="wc-sec"><h4>${tx("الإجازة الأسبوعية")}</h4>
+      <div class="wc-week">${WEEKDAYS.map((w, i) => `<label class="wc-wd"><input type="checkbox" value="${i}" ${wc.weekend.includes(i) ? "checked" : ""} ${admin ? "" : "disabled"}><span>${tx(w)}</span></label>`).join("")}</div></div>
+    <div class="wc-sec"><div class="wc-mhead"><h4>${tx("الإجازات الرسمية")}</h4>
+      <div class="tl-nav"><button class="icon-btn flip" id="wc-prev" aria-label="${tx("الشهر اللي فات")}">${icon("chev", "sm")}</button><b class="wc-mname">${esc(monthName)}</b><button class="icon-btn" id="wc-next" aria-label="${tx("الشهر الجاي")}">${icon("chev", "sm")}</button></div></div>
+      ${admin ? `<p class="meta">${tx("دوس على أي يوم عشان تخليه إجازة رسمية، ودوس على الإجازة تاني عشان تشيلها.")}</p>` : ""}
+      <div class="wc-grid">${WEEKDAYS.map((w) => `<span class="wc-h">${LANG === "en" ? tx(w).slice(0, 3) : w.replace(/^ال/, "")}</span>`).join("")}${cells.join("")}</div>
+      ${inMonth.length ? `<ul class="wc-up">${inMonth.map(([d, n]) => `<li><b>${esc(n)}</b><span>${fmtDate(d)}</span></li>`).join("")}</ul>` : ""}
+    </div>
+    ${admin ? `<form class="wc-sec wc-range" id="wc-range"><h4>${tx("إجازة كذا يوم مرة واحدة")}</h4>
+      <div class="row3"><label class="field"><span>${tx("اسمها")}</span><input class="input" name="name" maxlength="80" required placeholder="${tx("مثلاً: عيد الفطر")}"></label>
+      <label class="field"><span>${tx("من")}</span><input class="input" type="date" name="from" required></label>
+      <label class="field"><span>${tx("لحد")}</span><input class="input" type="date" name="to" required></label></div>
+      <p class="err" id="wc-err"></p><button class="btn primary sm" type="submit">${icon("plus", "sm")}${tx("ضيف الإجازة")}</button></form>` : ""}
+    <div class="modal-foot"><button type="button" class="btn ghost" data-close>${tx("قفل")}</button></div>`, { label: tx("أيام الشغل والإجازات") });
+  $("[data-close]", ov).onclick = closeModal;
+  const reopen = async (mm = m0) => { await loadWorkCal(); openWorkCalendar(mm); };
+  $("#wc-prev", ov).onclick = () => openWorkCalendar(prev);
+  $("#wc-next", ov).onclick = () => openWorkCalendar(next);
+  if (!admin) return;
+  $$(".wc-wd input", ov).forEach((c) => c.onchange = async () => {
+    const weekend = $$(".wc-wd input", ov).filter((x) => x.checked).map((x) => Number(x.value));
+    if (weekend.length > 3) { c.checked = false; return toast(tx("مينفعش أكتر من 3 أيام إجازة في الأسبوع"), true); }
+    const { error } = await sb.from("work_settings").update({ weekend, updated_by: state.me.id, updated_at: new Date().toISOString() }).eq("id", 1);
+    if (error) return toast(friendly(error), true);
+    toast(tx("اتحفظت الإجازة الأسبوعية")); reopen();
+  });
+  $$(".wc-d[data-day]:not([disabled])", ov).forEach((b) => b.onclick = async () => {
+    const day = b.dataset.day, hol = wc.holidays.get(day);
+    if (hol) {
+      if (!(await confirmDialog({ title: tx("تشيل «{n}»؟", { n: hol }), body: tx("يوم {d} هيرجع يوم شغل عادي.", { d: fmtDate(day) }), ok: tx("شيلها") }))) return;
+      const { error } = await sb.from("holidays").delete().eq("day", day);
+      if (error) return toast(friendly(error), true);
+    } else {
+      const name = await promptDialog({ title: tx("إجازة يوم {d}", { d: fmtDate(day) }), label: tx("اسم الإجازة"), ok: tx("ضيف"), ic: "calendar", max: 80 });
+      if (!name) return;
+      const { error } = await sb.from("holidays").insert({ day, name: name.trim() });
+      if (error) return toast(friendly(error), true);
+    }
+    reopen();
+  });
+  $("#wc-range", ov).onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target), name = String(f.get("name")).trim(), from = f.get("from"), to = f.get("to");
+    if (to < from) return ($("#wc-err", ov).textContent = tx("تاريخ النهاية قبل البداية"));
+    if (isoDiff(from, to) > 30) return ($("#wc-err", ov).textContent = tx("أقصى حاجة 31 يوم مرة واحدة"));
+    const rows = []; for (let d = from; d <= to; d = isoAdd(d, 1)) rows.push({ day: d, name });
+    const { error } = await sb.from("holidays").upsert(rows, { onConflict: "day" });
+    if (error) return ($("#wc-err", ov).textContent = friendly(error));
+    toast(tx("اتضافت {n} أيام إجازة", { n: rows.length })); reopen(from.slice(0, 7) + "-01");
+  };
 }
